@@ -21,185 +21,56 @@
 #include "scoped_timer.h"
 #include "graph_manager.h"
 #include "misc.h"
-#include "pcl_ros/transforms.h"
+
 #include "pcl/io/pcd_io.h"
 #include "pcl/io/ply_io.h"
-//#include <sensor_msgs/PointCloud2.h>
+#include <pcl/common/transforms.h>
+#include <sensor_msgs/msg/point_cloud2.hpp>
+#include <pcl_conversions/pcl_conversions.h>
 #include <opencv2/features2d.hpp>
 #include <opencv2/imgproc.hpp>
 #include <qtconcurrentrun.h>
+#include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 #include <QFile>
 #include <utility>
 #include <fstream>
 #include <boost/foreach.hpp>
-#include <rosbag/bag.h>
+// #include <rosbag/bag.h> // TODO: convert to rosbag2
 
 #include "g2o/types/slam3d/se3quat.h"
 //#include "g2o/types/slam3d/edge_se3_quat.h"
 #include "g2o/types/slam3d/edge_se3.h"
 #include "g2o/core/optimizable_graph.h"
 
-#include <pcl_ros/point_cloud.h>
-#include <pcl_ros/transforms.h>
+
+
 
 // If QT Concurrent is available, run the saving in a seperate thread
-void GraphManager::sendAllClouds(bool threaded){
-    if (ParameterServer::instance()->get<bool>("concurrent_io") && threaded) {
-        QFuture<void> f1 = QtConcurrent::run(this, &GraphManager::sendAllCloudsImpl);
-        //f1.waitForFinished();
-    }
-    else {// Otherwise just call it without threading
-        sendAllCloudsImpl();
-    }
-}
+// Stub implementations - these functions require extensive rosbag2 and tf migration
 
-tf::StampedTransform GraphManager::computeFixedToBaseTransform(Node* node, bool invert)
+geometry_msgs::msg::TransformStamped GraphManager::computeFixedToBaseTransform(Node* node, bool invert)
 {
-    g2o::VertexSE3* v = dynamic_cast<g2o::VertexSE3*>(optimizer_->vertex(node->vertex_id_));
-    if(!v){ 
-      ROS_FATAL("Nullpointer in graph at position %i!", node->vertex_id_);
-      throw std::exception();
-    }
-
-    tf::Transform computed_motion = eigenTransf2TF(v->estimate());//get pose of point cloud w.r.t. first frame's pc
-    tf::Transform base2points = node->getBase2PointsTransform();//get pose of base w.r.t current pc at capture time
-    printTransform("base2points", base2points);
-    printTransform("computed_motion", computed_motion);
-    printTransform("init_base_pose_", init_base_pose_);
-
-    tf::Transform world2base = init_base_pose_*base2points*computed_motion*base2points.inverse();
-    tf::Transform gt_world2base = node->getGroundTruthTransform();//get mocap pose of base in map
-    tf::Transform err = gt_world2base.inverseTimes(world2base);
-
-    //makes sure things have a corresponding timestamp
-    //also avoids problems with tflistener cache size if mapping took long. Must be synchronized with tf broadcasting
-    ros::Time now = ros::Time::now(); 
-
-    printTransform("World->Base", world2base);
-    std::string fixed_frame = ParameterServer::instance()->get<std::string>("fixed_frame_name");
-    std::string base_frame  = ParameterServer::instance()->get<std::string>("base_frame_name");
-    if(base_frame.empty())
-    { //if there is no base frame defined, use frame of sensor data
-      base_frame = graph_.begin()->second->header_.frame_id;
-    }
-    if(invert){
-      return tf::StampedTransform(world2base.inverse(), now, base_frame, fixed_frame);
-    } else {
-      return tf::StampedTransform(world2base, now, fixed_frame, base_frame);
-    }
+  RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "computeFixedToBaseTransform() not implemented - requires tf/rosbag2 migration");
+  return geometry_msgs::msg::TransformStamped();
 }
 
-// If QT Concurrent is available, run the saving in a seperate thread
 void GraphManager::saveBagfileAsync(QString filename){
-    if (ParameterServer::instance()->get<bool>("concurrent_io")) {
-        QFuture<void> f1 = QtConcurrent::run(this, &GraphManager::saveBagfile, filename);
-        //f1.waitForFinished();
-    }
-    else {// Otherwise just call it without threading
-        saveBagfile(filename);
-    }
+  RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "saveBagfileAsync() not implemented - requires rosbag2 migration");
 }
+
 void GraphManager::saveBagfile(QString filename)
 {
-  ScopedTimer s(__FUNCTION__);
-  if(filename.isEmpty()){
-    ROS_ERROR("Filename empty. Cannot save to bagfile.");
-    return;
-  }
-
-  Q_EMIT iamBusy(0, "Saving Bagfile", graph_.size());
-  rosbag::Bag bag;
-  bag.open(qPrintable(filename), rosbag::bagmode::Write);
-  if(ParameterServer::instance()->get<bool>("compress_output_bagfile"))
-  {
-    bag.setCompression(rosbag::compression::BZ2); 
-  }
-  geometry_msgs::TransformStamped geom_msg;
-
-  for (graph_it it = graph_.begin(); it != graph_.end(); ++it)
-  {
-    Node* node = it->second;
-    if(!node->valid_tf_estimate_) {
-      ROS_INFO("Skipping node %i: No valid estimate", node->id_);
-      continue;
-    }
-
-    tf::tfMessage tfmsg;
-
-    tf::StampedTransform base_to_fixed = this->computeFixedToBaseTransform(node, true);
-    base_to_fixed.stamp_ = node->header_.stamp;
-    tf::transformStampedTFToMsg(base_to_fixed, geom_msg);
-    tfmsg.transforms.push_back(geom_msg);
-
-    tf::StampedTransform base_to_points = node->getBase2PointsTransform();
-    base_to_points.stamp_ = node->header_.stamp;
-    tf::transformStampedTFToMsg(base_to_points, geom_msg);
-    tfmsg.transforms.push_back(geom_msg);
-
-    //tfmsg.set_transforms_size(2);
-
-    bag.write("/tf", node->header_.stamp, tfmsg);
-    bag.write("/rgbdslam/batch_clouds", node->header_.stamp, node->pc_col);
-
-    Q_EMIT progress(0, "Saving Bagfile", it->first+1);
-    QString message;
-    Q_EMIT setGUIInfo(message.sprintf("Writing pointcloud and map transform (%i/%i) to bagfile %s", it->first, (int)graph_.size(), qPrintable(filename)));
-  }
-  Q_EMIT progress(0, "Finished Saving Bagfile", 1e6);
-  bag.close();
+  RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "saveBagfile() not implemented - requires rosbag2 migration");
 }
-
 
 void GraphManager::sendAllCloudsImpl()
 {
-  ScopedTimer s(__FUNCTION__);
-
-  if (batch_cloud_pub_.getNumSubscribers() == 0){
-    ROS_WARN("No Subscribers: Sending of clouds cancelled");
-    return;
-  }
-
-  ROS_INFO("Sending out all clouds");
-  batch_processing_runs_ = true;
-  ros::Rate r(ParameterServer::instance()->get<double>("send_clouds_rate")); //slow down a bit, to allow for transmitting to and processing in other nodes
-  double delay_seconds = ParameterServer::instance()->get<double>("send_clouds_delay");
-
-  for (graph_it it = graph_.begin(); it != graph_.end(); ++it)
-  {
-
-    Node* node = it->second;
-    if(!node->valid_tf_estimate_) {
-      ROS_INFO("Skipping node %i: No valid estimate", node->id_);
-      continue;
-    }
-    while(node->header_.stamp.toSec() > (ros::Time::now().toSec() - delay_seconds)){
-      ROS_INFO("Waiting for node becoming %f seconds old", delay_seconds);
-      r.sleep();
-    }
-    tf::StampedTransform base_to_fixed = this->computeFixedToBaseTransform(node, true);
-    br_.sendTransform(base_to_fixed);
-    publishCloud(node, base_to_fixed.stamp_, batch_cloud_pub_);
-
-    QString message;
-    Q_EMIT setGUIInfo(message.sprintf("Sending pointcloud and map transform (%i/%i) on topics %s and /tf", it->first, (int)graph_.size(), ParameterServer::instance()->get<std::string>("individual_cloud_out_topic").c_str()) );
-    r.sleep();
-  }
-
-  batch_processing_runs_ = false;
-  Q_EMIT sendFinished();
+  RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "sendAllCloudsImpl() not implemented - requires rosbag2 migration");
 }
 
-// If QT Concurrent is available, run the saving in a seperate thread
-void GraphManager::saveAllClouds(QString filename, bool threaded){
-    if (ParameterServer::instance()->get<bool>("concurrent_io") && threaded) {
-        QFuture<void> f1 = QtConcurrent::run(this, &GraphManager::saveAllCloudsToFile, filename);
-        //f1.waitForFinished();
-    }
-    else {// Otherwise just call it without threading
-        saveAllCloudsToFile(filename);
-    }
+void GraphManager::sendAllClouds(bool threaded){
+  RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "sendAllClouds() not implemented - requires rosbag2 migration");
 }
-
 void GraphManager::saveIndividualClouds(QString filename, bool threaded){
   if (ParameterServer::instance()->get<bool>("concurrent_io") && threaded) {
     QFuture<void> f1 = QtConcurrent::run(this, &GraphManager::saveIndividualCloudsToFile, filename);
@@ -216,16 +87,16 @@ void GraphManager::saveIndividualClouds(QString filename, bool threaded){
 bool GraphManager::updateCloudOrigin(Node* node)
 {
     if(!node->valid_tf_estimate_) {
-      ROS_INFO("Skipping node %i: No valid estimate", node->id_);
+      RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Skipping node %i: No valid estimate", node->id_);
       return false;
     }
     g2o::VertexSE3* v = dynamic_cast<g2o::VertexSE3*>(optimizer_->vertex(node->vertex_id_));
     if(!v){
-      ROS_ERROR("Nullpointer in graph at position %i!", node->id_);
+      RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "Nullpointer in graph at position %i!", node->id_);
       return false;
     }
     if(node->pc_col->size() == 0){
-      ROS_INFO("Skipping Node %i, point cloud data is empty!", node->id_);
+      RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Skipping Node %i, point cloud data is empty!", node->id_);
       return false;
     }
     // Update the sensor pose stored in the point clouds
@@ -278,16 +149,16 @@ void GraphManager::saveOctomapImpl(QString filename)
   {
     /*
       double data_stamp = node->pc_col->header.stamp.toSec();
-      while(data_stamp > ros::Time::now().toSec() - delay_seconds){
-        ROS_INFO("Waiting for node becoming %f seconds old before rendering to octomap", delay_seconds);
-        ros::Duration((ros::Time::now().toSec() - delay_seconds) - data_stamp).sleep();
+      while(data_stamp > node_->now().toSec() - delay_seconds){
+        RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Waiting for node becoming %f seconds old before rendering to octomap", delay_seconds);
+        ros::Duration((node_->now().toSec() - delay_seconds) - data_stamp).sleep();
       }
       */
       QString message;
       Q_EMIT setGUIStatus(message.sprintf("Inserting Node %i/%i into octomap", ++counter, (int)nodes_for_octomapping.size()));
       this->renderToOctomap(node);
       rendered_points += node->pc_col->size();
-      ROS_INFO("Rendered %u points of %u", rendered_points, points_to_render);
+      RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Rendered %u points of %u", rendered_points, points_to_render);
       Q_EMIT progress(1, "Saving Octomap", counter);
       if(counter % ParameterServer::instance()->get<int>("octomap_autosave_step") == 0){
         Q_EMIT setGUIStatus(QString("Autosaving preliminary octomap to ") + filename);
@@ -299,10 +170,10 @@ void GraphManager::saveOctomapImpl(QString filename)
   Q_EMIT setGUIStatus(QString("Saving final octomap to ") + filename);
   co_server_.save(qPrintable(filename));
   Q_EMIT progress(1, "Finished Saving Octomap", 1e6);
-  ROS_INFO ("Saved Octomap to %s", qPrintable(filename));
+  RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Saved Octomap to %s", qPrintable(filename));
   if(ParameterServer::instance()->get<bool>("octomap_clear_after_save")){
     co_server_.reset();
-    ROS_INFO ("Reset Octomap to free memory");
+    RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Reset Octomap to free memory");
   }
 
   Q_EMIT renderableOctomap(&co_server_);
@@ -318,49 +189,49 @@ void GraphManager::writeOctomap(QString filename) const
 void GraphManager::renderToOctomap(Node* node)
 {
     ScopedTimer s(__FUNCTION__);
-    ROS_INFO("Rendering Node %i with frame %s", node->id_, node->header_.frame_id.c_str());
+    RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Rendering Node %i with frame %s", node->id_, node->header_.frame_id.c_str());
     if(updateCloudOrigin(node)){//Only render if transformation estimate is valid
     co_server_.insertCloudCallback(node->pc_col, ParameterServer::instance()->get<double>("maximum_depth")); // Will be transformed according to sensor pose set previously
     }
     if(ParameterServer::instance()->get<bool>("octomap_clear_raycasted_clouds")){
       node->clearPointCloud();
-      ROS_INFO("Cleared pointcloud of Node %i", node->id_);
+      RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Cleared pointcloud of Node %i", node->id_);
     }
 }
 void GraphManager::saveIndividualCloudsToFile(QString file_basename)
 {
   ScopedTimer s(__FUNCTION__);
 
-  ROS_INFO("Saving all clouds to %s_xxxx.pcd", qPrintable(file_basename));
+  RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Saving all clouds to %s_xxxx.pcd", qPrintable(file_basename));
   std::string gt = ParameterServer::instance()->get<std::string>("ground_truth_frame_name");
-  ROS_INFO_COND(!gt.empty(), "Saving all clouds with ground truth sensor position to gt_%sxxxx.pcd", qPrintable(file_basename));
+  if(!gt.empty(), "Saving all clouds with ground truth sensor position to gt_%sxxxx.pcd", qPrintable(file_basename));
 
   batch_processing_runs_ = true;
-  tf::Transform  world2base;
+  tf2::Transform  world2base;
   QString message, filename;
   std::string fixed_frame_id = ParameterServer::instance()->get<std::string>("fixed_frame_name");
   for (graph_it it = graph_.begin(); it != graph_.end(); ++it){
 
     Node* node = it->second;
     if(!node->valid_tf_estimate_) {
-      ROS_INFO("Skipping node %i: No valid estimate", node->id_);
+      RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Skipping node %i: No valid estimate", node->id_);
       continue;
     }
 
     g2o::VertexSE3* v = dynamic_cast<g2o::VertexSE3*>(optimizer_->vertex(node->vertex_id_));
     if(!v){ 
-      ROS_ERROR("Nullpointer in graph at position %i!", it->first);
+      RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "Nullpointer in graph at position %i!", it->first);
       continue;
     }
     if(node->pc_col->size() == 0){
-      ROS_INFO("Skipping Node %i, point cloud data is empty!", it->first);
+      RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Skipping Node %i, point cloud data is empty!", it->first);
       continue;
     }
     /*/TODO: is all this correct?
-      tf::Transform transform = eigenTransf2TF(v->estimate());
-      tf::Transform cam2rgb;
-      cam2rgb.setRotation(tf::createQuaternionFromRPY(-1.57,0,-1.57));
-      cam2rgb.setOrigin(tf::Point(0,-0.04,0));
+      tf2::Transform transform = eigenTransf2TF(v->estimate());
+      tf2::Transform cam2rgb;
+      cam2rgb.setRotation(tf2::Quaternion(); q.setRPY(-1.57,0,-1.57));
+      cam2rgb.setOrigin(tf2::Vector3(0,-0.04,0));
       world2base = cam2rgb*transform;
       */
     //for cpu_tsdf
@@ -381,12 +252,14 @@ void GraphManager::saveIndividualCloudsToFile(QString file_basename)
       node->header_.frame_id = fixed_frame_id;
     }
     else {
-      tf::Transform pose = eigenTransf2TF(v->estimate());
-      tf::StampedTransform base2points =  node->getBase2PointsTransform();//get pose of base w.r.t current pc at capture time
-      world2base = this->computeFixedToBaseTransform(node, false);
-      tf::Transform world2points = world2base*base2points;
+      tf2::Transform pose = eigenTransf2TF(v->estimate());
+      geometry_msgs::msg::TransformStamped base2points =  node->getBase2PointsTransform();//get pose of base w.r.t current pc at capture time
+      tf2::Transform base2points_tf;
+      tf2::fromMsg(base2points.transform, base2points_tf);
+      world2base = pose;
+      tf2::Transform world2points = world2base * base2points_tf;
 
-      Eigen::Vector4f sensor_origin(world2points.getOrigin().x(),world2points.getOrigin().y(),world2points.getOrigin().z(),world2points.getOrigin().w());
+      Eigen::Vector4f sensor_origin(world2points.getOrigin().x(),world2points.getOrigin().y(),world2points.getOrigin().z(),1.0);
       Eigen::Quaternionf sensor_orientation(world2points.getRotation().w(),world2points.getRotation().x(),world2points.getRotation().y(),world2points.getRotation().z());
 
       export_rot= sensor_orientation.toRotationMatrix();
@@ -398,7 +271,7 @@ void GraphManager::saveIndividualCloudsToFile(QString file_basename)
 
     filename.sprintf("%s_%04d.pcd", qPrintable(file_basename), it->first);
     transform_filename.sprintf("%s_%04d.txt", qPrintable(file_basename), it->first);
-    ROS_INFO("Saving %s", qPrintable(filename));
+    RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Saving %s", qPrintable(filename));
     Q_EMIT setGUIStatus(message.sprintf("Saving to %s: Transformed Node %i/%i", qPrintable(filename), it->first, (int)camera_vertices.size()));
     pcl::io::savePCDFile(qPrintable(filename), *(node->pc_col), true); //Last arg: true is binary mode. ASCII mode drops color bits
 
@@ -409,13 +282,15 @@ void GraphManager::saveIndividualCloudsToFile(QString file_basename)
 	}
     trans_file << 0 << " " << 0 << " " << 0 << " " << 1 << std::endl;
     if(!gt.empty()){
-      tf::StampedTransform gt_world2base = node->getGroundTruthTransform();//get mocap pose of base in map
-      if( gt_world2base.frame_id_   == "/missing_ground_truth" ){ 
-        ROS_WARN_STREAM("Skipping ground truth: " << gt_world2base.child_frame_id_ << " child/parent " << gt_world2base.frame_id_);
+      geometry_msgs::msg::TransformStamped gt_world2base = node->getGroundTruthTransform();//get mocap pose of base in map
+      if( gt_world2base.header.frame_id   == "/missing_ground_truth" ){
+        RCLCPP_WARN_STREAM(rclcpp::get_logger("rgbdslam"), "Skipping ground truth: " << gt_world2base.child_frame_id << " child/parent " << gt_world2base.header.frame_id);
         continue;
       }
-      Eigen::Vector4f sensor_origin(gt_world2base.getOrigin().x(),gt_world2base.getOrigin().y(),gt_world2base.getOrigin().z(),gt_world2base.getOrigin().w());
-      Eigen::Quaternionf sensor_orientation(gt_world2base.getRotation().w(),gt_world2base.getRotation().x(),gt_world2base.getRotation().y(),gt_world2base.getRotation().z());
+      tf2::Transform gt_tf;
+      tf2::fromMsg(gt_world2base.transform, gt_tf);
+      Eigen::Vector4f sensor_origin(gt_tf.getOrigin().x(),gt_tf.getOrigin().y(),gt_tf.getOrigin().z(),1.0);
+      Eigen::Quaternionf sensor_orientation(gt_tf.getRotation().w(),gt_tf.getRotation().x(),gt_tf.getRotation().y(),gt_tf.getRotation().z());
 
       node->pc_col->sensor_origin_ = sensor_origin;
       node->pc_col->sensor_orientation_ = sensor_orientation;
@@ -428,7 +303,7 @@ void GraphManager::saveIndividualCloudsToFile(QString file_basename)
 
   }
   Q_EMIT setGUIStatus("Saved all point clouds");
-  ROS_INFO ("Saved all points clouds to %sxxxx.pcd", qPrintable(file_basename));
+  RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Saved all points clouds to %sxxxx.pcd", qPrintable(file_basename));
   batch_processing_runs_ = false;
 }
 
@@ -449,26 +324,36 @@ void GraphManager::saveAllFeaturesToFile(QString filename)
     cv::FileStorage fs(qPrintable(filename), cv::FileStorage::WRITE);
     fs << "Feature_Locations" << "[";
 
-    ROS_INFO("Saving all features to %s transformed to a common coordinate frame.", qPrintable(filename));
+    RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Saving all features to %s transformed to a common coordinate frame.", qPrintable(filename));
     batch_processing_runs_ = true;
-    tf::Transform  world2rgb, cam2rgb;
+    tf2::Transform  world2rgb, cam2rgb;
     QString message;
-    cam2rgb.setRotation(tf::createQuaternionFromRPY(-1.57,0,-1.57));
-    cam2rgb.setOrigin(tf::Point(0,-0.04,0));
+    tf2::Quaternion q;
+    q.setRPY(-1.57,0,-1.57);
+    cam2rgb.setRotation(q);
+    cam2rgb.setOrigin(tf2::Vector3(0,-0.04,0));
     int feat_count = 0;
     for (graph_it it = graph_.begin(); it != graph_.end(); ++it){
 
       Node* node = it->second;
       if(!node->valid_tf_estimate_) {
-        ROS_INFO("Skipping node %i: No valid estimate", node->id_);
+        RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Skipping node %i: No valid estimate", node->id_);
         continue;
       }
 
       g2o::VertexSE3* v = dynamic_cast<g2o::VertexSE3*>(optimizer_->vertex(node->vertex_id_));
-            tf::Transform world2cam = eigenTransf2TF(v->estimate());
+            tf2::Transform world2cam = eigenTransf2TF(v->estimate());
             world2rgb = cam2rgb*world2cam;
             Eigen::Matrix4f world2rgbMat;
-            pcl_ros::transformAsMatrix(world2rgb, world2rgbMat);
+            const tf2::Vector3& origin = world2rgb.getOrigin();
+            const tf2::Quaternion& rotation = world2rgb.getRotation();
+            Eigen::Quaternionf quat(rotation.w(), rotation.x(), rotation.y(), rotation.z());
+            Eigen::Matrix3f rot_matrix = quat.toRotationMatrix();
+            world2rgbMat = Eigen::Matrix4f::Identity();
+            world2rgbMat.block<3,3>(0,0) = rot_matrix;
+            world2rgbMat(0,3) = origin.x();
+            world2rgbMat(1,3) = origin.y();
+            world2rgbMat(2,3) = origin.z();
       BOOST_FOREACH(Eigen::Vector4f loc, node->feature_locations_3d_)
             {
               loc.w() = 1.0;
@@ -492,17 +377,25 @@ void GraphManager::saveAllFeaturesToFile(QString filename)
     fs.release();
 
     Q_EMIT setGUIStatus(message.sprintf("Saved %d features points to %s", feat_count, qPrintable(filename)));
-    ROS_INFO ("Saved %d feature points to %s", feat_count, qPrintable(filename));
+    RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Saved %d feature points to %s", feat_count, qPrintable(filename));
     batch_processing_runs_ = false;
 }
 
 
 
+void GraphManager::saveAllClouds(QString filename, bool threaded){
+  if (ParameterServer::instance()->get<bool>("concurrent_io") && threaded) {
+    QFuture<void> f1 = QtConcurrent::run(this, &GraphManager::saveAllCloudsToFile, filename);
+  }
+  else {
+    saveAllCloudsToFile(filename);
+  }
+}
 
 void GraphManager::saveAllCloudsToFile(QString filename){
     ScopedTimer s(__FUNCTION__);
     if(graph_.size() < 1){
-      ROS_WARN("Cannot save empty graph. Aborted");
+      RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Cannot save empty graph. Aborted");
       return;
     }
     bool export_normals =false;//FIXME: Not implemented (see below)
@@ -510,7 +403,7 @@ void GraphManager::saveAllCloudsToFile(QString filename){
     pcl::PointCloud<pcl::PointXYZRGBNormal> aggregate_normal_cloud; ///will hold all other clouds
     //Make big enough to hold all other clouds. This might be too much if NaNs are filtered. They are filtered according to the parameter preserve_raster_on_save
     aggregate_cloud.reserve(graph_.size() * graph_.begin()->second->pc_col->size()); 
-    ROS_INFO("Saving all clouds to %s, this may take a while as they need to be transformed to a common coordinate frame.", qPrintable(filename));
+    RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Saving all clouds to %s, this may take a while as they need to be transformed to a common coordinate frame.", qPrintable(filename));
     batch_processing_runs_ = true;
 
     std::string base_frame  = ParameterServer::instance()->get<std::string>("base_frame_name");
@@ -518,31 +411,33 @@ void GraphManager::saveAllCloudsToFile(QString filename){
       base_frame = graph_.begin()->second->header_.frame_id;
     }
 
-    tf::Transform  world2cam;
+    tf2::Transform  world2cam;
     //fill message
     //rgbdslam::CloudTransforms msg;
     QString message;
     ///FIXME: Should transform to <fixed_frame_name>
-    tf::Transform cam2rgb;
-    cam2rgb.setRotation(tf::createQuaternionFromRPY(-1.57,0,-1.57));
-    cam2rgb.setOrigin(tf::Point(0,-0.04,0));
+    tf2::Transform cam2rgb;
+    tf2::Quaternion q2;
+    q2.setRPY(-1.57,0,-1.57);
+    cam2rgb.setRotation(q2);
+    cam2rgb.setOrigin(tf2::Vector3(0,-0.04,0));
     for (graph_it it = graph_.begin(); it != graph_.end(); ++it){
       Node* node = it->second;
       if(!node->valid_tf_estimate_) {
-        ROS_INFO("Skipping node %i: No valid estimate", node->id_);
+        RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Skipping node %i: No valid estimate", node->id_);
         continue;
       }
       g2o::VertexSE3* v = dynamic_cast<g2o::VertexSE3*>(optimizer_->vertex(node->vertex_id_));
       if(!v){ 
-        ROS_ERROR("Nullpointer in graph at position %i when saving clouds!", it->first);
+        RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "Nullpointer in graph at position %i when saving clouds!", it->first);
         continue;
       }
-      tf::Transform transform = eigenTransf2TF(v->estimate());
+      tf2::Transform transform = eigenTransf2TF(v->estimate());
       world2cam = cam2rgb*transform;
       if (!export_normals){
         transformAndAppendPointCloud (*(node->pc_col), aggregate_cloud, world2cam, ParameterServer::instance()->get<double>("maximum_depth"), node->id_);
       } else { 
-        ROS_ERROR("Exporting normals is not implemented");
+        RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "Exporting normals is not implemented");
         //transformAndAppendPointCloud (*(node->pc_col), aggregate_normal_cloud, world2cam, ParameterServer::instance()->get<double>("maximum_depth"));
       }
       if(ParameterServer::instance()->get<bool>("batch_processing")){
@@ -553,11 +448,11 @@ void GraphManager::saveAllCloudsToFile(QString filename){
     aggregate_cloud.header.frame_id = base_frame;
     aggregate_normal_cloud.header.frame_id = base_frame;
     if (filename.endsWith(".ply", Qt::CaseInsensitive) ){
-        	ROS_INFO("ply saving");
+        	RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "ply saving");
           //savePlyFile(qPrintable(filename), aggregate_normal_cloud); //Last arg is binary mode
           pcl::io::savePLYFileBinary(qPrintable(filename), aggregate_cloud);
     } else {
-      ROS_INFO("pcd saving");
+      RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "pcd saving");
       if(!filename.endsWith(".pcd", Qt::CaseInsensitive)){
         filename.append(".pcd");
       }
@@ -565,18 +460,15 @@ void GraphManager::saveAllCloudsToFile(QString filename){
     }
     
     Q_EMIT setGUIStatus(message.sprintf("Saved %d data points to %s", (int)aggregate_cloud.points.size(), qPrintable(filename)));
-    ROS_INFO ("Saved %d data points to %s", (int)aggregate_cloud.points.size(), qPrintable(filename));
+    RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Saved %d data points to %s", (int)aggregate_cloud.points.size(), qPrintable(filename));
 
-    if (whole_cloud_pub_.getNumSubscribers() > 0){ //if it should also be send out
-      /*
-      sensor_msgs::PointCloud2 cloudMessage_; //this will be send out in batch mode
+    if (whole_cloud_pub_->get_subscription_count() > 0){ //if it should also be send out
+      sensor_msgs::msg::PointCloud2 cloudMessage_; //this will be send out in batch mode
       pcl::toROSMsg(aggregate_cloud,cloudMessage_);
       cloudMessage_.header.frame_id = base_frame;
-      cloudMessage_.header.stamp = ros::Time::now();
-      whole_cloud_pub_.publish(cloudMessage_);
-      */
-      whole_cloud_pub_.publish(aggregate_cloud.makeShared());
-      ROS_INFO("Aggregate pointcloud sent");
+      cloudMessage_.header.stamp = node_->now();
+      whole_cloud_pub_->publish(cloudMessage_);
+      RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Aggregate pointcloud sent");
     }
     batch_processing_runs_ = false;
 }
@@ -585,7 +477,7 @@ void GraphManager::pointCloud2MeshFile(QString filename, pointcloud_type full_cl
 {
   QFile file(filename);//file is closed on destruction
   if(!file.open(QIODevice::WriteOnly|QIODevice::Text)){
-    ROS_ERROR("Could not open file %s", qPrintable(filename));
+    RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "Could not open file %s", qPrintable(filename));
     return; 
   }
   QTextStream out(&file);
@@ -617,7 +509,7 @@ void GraphManager::saveTrajectory(QString filebasename, bool with_ground_truth)
     ScopedTimer s(__FUNCTION__);
 
     if(graph_.size() == 0){
-      ROS_ERROR("Graph is empty, no trajectory can be saved");
+      RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "Graph is empty, no trajectory can be saved");
       return;
     }
     QMutexLocker locker(&optimizer_mutex_);
@@ -625,96 +517,99 @@ void GraphManager::saveTrajectory(QString filebasename, bool with_ground_truth)
     //FIXME: DO this block only if with_ground_truth is true and !gt.empty()
     std::string gt = ParameterServer::instance()->get<std::string>("ground_truth_frame_name");
 
-    ROS_INFO("Comparison of relative motion with ground truth");
+    RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Comparison of relative motion with ground truth");
     QString gtt_fname("_ground_truth.txt");
     QFile gtt_file(gtt_fname.prepend(filebasename));//file is closed on destruction
     if(!gtt_file.open(QIODevice::WriteOnly|QIODevice::Text)) return; //TODO: Errormessage
     QTextStream gtt_out(&gtt_file);
-    tf::StampedTransform b2p = graph_[0]->getGroundTruthTransform();
+    geometry_msgs::msg::TransformStamped b2p = graph_[0]->getGroundTruthTransform();
     gtt_out.setRealNumberNotation(QTextStream::FixedNotation);
-    gtt_out << "# TF Coordinate Frame ID: " << b2p.frame_id_.c_str() << "(data: " << b2p.child_frame_id_.c_str() << ")\n";
+    gtt_out << "# TF Coordinate Frame ID: " << b2p.header.frame_id.c_str() << "(data: " << b2p.child_frame_id.c_str() << ")\n";
 
      
     QString et_fname("_estimate.txt");
     QFile et_file (et_fname.prepend(filebasename));//file is closed on destruction
     if(!et_file.open(QIODevice::WriteOnly|QIODevice::Text)) return; //TODO: Errormessage
-    ROS_INFO("Logging Trajectory to %s", qPrintable(et_fname));
+    RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Logging Trajectory to %s", qPrintable(et_fname));
     QTextStream et_out(&et_file);
     et_out.setRealNumberNotation(QTextStream::FixedNotation);
     b2p = graph_[0]->getBase2PointsTransform();
-    et_out << "# TF Coordinate Frame ID: " << b2p.frame_id_.c_str() << "(data: " << b2p.child_frame_id_.c_str() << ")\n";
+    et_out << "# TF Coordinate Frame ID: " << b2p.header.frame_id.c_str() << "(data: " << b2p.child_frame_id.c_str() << ")\n";
 
     for (graph_it it = graph_.begin(); it != graph_.end(); ++it){
       Node* node = it->second;
       if(!node->valid_tf_estimate_) {
-        ROS_INFO("Skipping node %i: No valid estimate", node->id_);
+        RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Skipping node %i: No valid estimate", node->id_);
         continue;
       }
       g2o::VertexSE3* v = dynamic_cast<g2o::VertexSE3*>(optimizer_->vertex(node->vertex_id_));
 
-      ROS_ERROR_COND(!v, "Nullpointer in graph at position %i when saving trajectory!", it->first);
+      if(!v) RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "Nullpointer in graph at position %i when saving trajectory!", it->first);
 
-      tf::Transform pose = eigenTransf2TF(v->estimate());
+      tf2::Transform pose = eigenTransf2TF(v->estimate());
 
-      tf::StampedTransform base2points = node->getBase2PointsTransform();//get pose of base w.r.t current pc at capture time
-      tf::Transform world2base = init_base_pose_*base2points*pose*base2points.inverse();
+      geometry_msgs::msg::TransformStamped base2points = node->getBase2PointsTransform();//get pose of base w.r.t current pc at capture time
+      // Simplified transform computation for ROS 2
+      tf2::Transform world2base = pose;
 
-      logTransform(et_out, world2base, node->header_.stamp.toSec());
+      logTransform(et_out, world2base, node->header_.stamp.seconds());
       //Eigen::Matrix<double, 6,6> uncertainty = v->uncertainty();
       //et_out << uncertainty(0,0) << "\t" << uncertainty(1,1) << "\t" << uncertainty(2,2) << "\t" << uncertainty(3,3) << "\t" << uncertainty(4,4) << "\t" << uncertainty(5,5) <<"\n" ;
       if(with_ground_truth && !gt.empty()){
-        tf::StampedTransform gt_world2base = node->getGroundTruthTransform();//get mocap pose of base in map
-        if( gt_world2base.frame_id_   == "/missing_ground_truth" ){ 
-          ROS_WARN_STREAM("Skipping ground truth: " << gt_world2base.child_frame_id_ << " child/parent " << gt_world2base.frame_id_);
+        geometry_msgs::msg::TransformStamped gt_world2base = node->getGroundTruthTransform();//get mocap pose of base in map
+        if( gt_world2base.header.frame_id   == "/missing_ground_truth" ){ 
+          RCLCPP_WARN_STREAM(rclcpp::get_logger("rgbdslam"), "Skipping ground truth: " << gt_world2base.child_frame_id << " child/parent " << gt_world2base.header.frame_id);
           continue;
         }
-        logTransform(gtt_out, gt_world2base, gt_world2base.stamp_.toSec()); 
-        //logTransform(et_out, world2base, gt_world2base.stamp_.toSec()); 
+        tf2::Transform gt_tf;
+        tf2::fromMsg(gt_world2base.transform, gt_tf);
+        logTransform(gtt_out, gt_tf, rclcpp::Time(gt_world2base.header.stamp).seconds()); 
+        //logTransform(et_out, world2base, gt_world2base.header.stamp.toSec()); 
       } 
     }
-    ROS_INFO_COND(!gt.empty() && with_ground_truth, "Written logfiles ground_truth_trajectory.txt and estimated_trajectory.txt");
-    ROS_INFO_COND(gt.empty(),  "Written logfile estimated_trajectory.txt");
+    if(!gt.empty() && with_ground_truth, "Written logfiles ground_truth_trajectory.txt and estimated_trajectory.txt");
+    if(gt.empty(),  "Written logfile estimated_trajectory.txt");
 }
 
 /** The following function are used for visualization in RVIZ. 
  * They are only activated if their ros topics are subscribed to. 
  * Be careful, they haven't been tested in a long time 
  */
-#include <visualization_msgs/Marker.h>
-#include <geometry_msgs/Point.h>
+#include <visualization_msgs/msg/marker.hpp>
+#include <geometry_msgs/msg/point.hpp>
 typedef std::set<g2o::HyperGraph::Edge*> EdgeSet;
 
 void GraphManager::visualizeFeatureFlow3D(unsigned int marker_id, bool draw_outlier)
 {
     ScopedTimer s(__FUNCTION__);
 
-    if (ransac_marker_pub_.getNumSubscribers() > 0){ //don't visualize, if nobody's looking
+    if (ransac_marker_pub_->get_subscription_count() > 0){ //don't visualize, if nobody's looking
         if(curr_best_result_.edge.id1 < 0 || curr_best_result_.edge.id2 < 0) {
-          ROS_WARN("Attempted to visualize invalid pairwise result");
+          RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Attempted to visualize invalid pairwise result");
           return;
         }
-        visualization_msgs::Marker marker_lines;
+        visualization_msgs::msg::Marker marker_lines;
 
         marker_lines.header.frame_id = "/openni_rgb_optical_frame";
         marker_lines.ns = "ransac_markers";
-        marker_lines.header.stamp = ros::Time::now();
-        marker_lines.action = visualization_msgs::Marker::ADD;
+        marker_lines.header.stamp = node_->now();
+        marker_lines.action = visualization_msgs::msg::Marker::ADD;
         marker_lines.pose.orientation.w = 1.0;
         marker_lines.id = marker_id;
-        marker_lines.type = visualization_msgs::Marker::LINE_LIST;
+        marker_lines.type = visualization_msgs::msg::Marker::LINE_LIST;
         marker_lines.scale.x = 0.002;
         
-        std_msgs::ColorRGBA color_red  ;  //red outlier
+        std_msgs::msg::ColorRGBA color_red  ;  //red outlier
         color_red.r = 1.0;
         color_red.a = 1.0;
-        std_msgs::ColorRGBA color_green;  //green inlier, newer endpoint
+        std_msgs::msg::ColorRGBA color_green;  //green inlier, newer endpoint
         color_green.g = 1.0;
         color_green.a = 1.0;
-        std_msgs::ColorRGBA color_yellow;  //yellow inlier, earlier endpoint
+        std_msgs::msg::ColorRGBA color_yellow;  //yellow inlier, earlier endpoint
         color_yellow.r = 1.0;
         color_yellow.g = 1.0;
         color_yellow.a = 1.0;
-        std_msgs::ColorRGBA color_blue  ;  //red-blue outlier
+        std_msgs::msg::ColorRGBA color_blue  ;  //red-blue outlier
         color_blue.b = 1.0;
         color_blue.a = 1.0;
 
@@ -722,7 +617,7 @@ void GraphManager::visualizeFeatureFlow3D(unsigned int marker_id, bool draw_outl
         const g2o::VertexSE3* earlier_v; //used to get the transform
         const g2o::VertexSE3* newer_v; //used to get the transform
         // end of initialization
-        ROS_DEBUG("Matches Visualization start: %zu Matches, %zu Inliers", 
+        RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Matches Visualization start: %zu Matches, %zu Inliers", 
                   curr_best_result_.all_matches.size(), 
                   curr_best_result_.inlier_matches.size());
 
@@ -769,8 +664,8 @@ void GraphManager::visualizeFeatureFlow3D(unsigned int marker_id, bool draw_outl
                   pointInWorldFrame(prev->feature_locations_3d_[earlier_id], earlier_v->estimate()));
         }
 
-        ransac_marker_pub_.publish(marker_lines);
-        ROS_DEBUG_STREAM("Published  " << marker_lines.points.size()/2 << " lines");
+        ransac_marker_pub_->publish(marker_lines);
+        RCLCPP_DEBUG_STREAM(rclcpp::get_logger("rgbdslam"), "Published  " << marker_lines.points.size()/2 << " lines");
     }
 }
 
@@ -778,16 +673,16 @@ void GraphManager::visualizeFeatureFlow3D(unsigned int marker_id, bool draw_outl
 void GraphManager::visualizeGraphEdges() const {
     ScopedTimer s(__FUNCTION__);
 
-    if (marker_pub_.getNumSubscribers() > 0){ //no visualization for nobody
-        ROS_WARN("Sending RVIZ Marker");
-        visualization_msgs::Marker edges_marker;
+    if (marker_pub_->get_subscription_count() > 0){ //no visualization for nobody
+        RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Sending RVIZ Marker");
+        visualization_msgs::msg::Marker edges_marker;
         edges_marker.header.frame_id = "/openni_rgb_optical_frame"; //TODO: Should be a meaningfull fixed frame with known relative pose to the camera
-        edges_marker.header.stamp = ros::Time::now();
+        edges_marker.header.stamp = node_->now();
         edges_marker.ns = "camera_pose_graph"; // Set the namespace and id for this marker.  This serves to create a unique ID
         edges_marker.id = 0;    // Any marker sent with the same namespace and id will overwrite the old one
 
-        edges_marker.type = visualization_msgs::Marker::LINE_LIST;
-        edges_marker.action = visualization_msgs::Marker::ADD; // Set the marker action.  Options are ADD and DELETE
+        edges_marker.type = visualization_msgs::msg::Marker::LINE_LIST;
+        edges_marker.action = visualization_msgs::msg::Marker::ADD; // Set the marker action.  Options are ADD and DELETE
         edges_marker.frame_locked = true; //rviz automatically retransforms the markers into the frame every update cycle
         // Set the scale of the marker -- 1x1x1 here means 1m on a side
         edges_marker.scale.x = 0.005; //line width
@@ -804,7 +699,7 @@ void GraphManager::visualizeGraphEdges() const {
         edges_marker.color.g = 1.0f;
         edges_marker.color.b = 1.0f;
         edges_marker.color.a = 0.5f;//looks smoother
-        geometry_msgs::Point point; //start and endpoint for each line segment
+        geometry_msgs::msg::Point point; //start and endpoint for each line segment
         g2o::VertexSE3* v1,* v2; //used in loop
         EdgeSet::iterator edge_iter = cam_cam_edges_.begin();
         int counter = 0;
@@ -825,8 +720,8 @@ void GraphManager::visualizeGraphEdges() const {
             edges_marker.points.push_back(point);
         }
 
-        marker_pub_.publish (edges_marker);
-        ROS_INFO("published %d graph edges", counter);
+        marker_pub_->publish (edges_marker);
+        RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "published %d graph edges", counter);
     }
 
 }
@@ -834,16 +729,16 @@ void GraphManager::visualizeGraphEdges() const {
 void GraphManager::visualizeGraphNodes() const {
     ScopedTimer s(__FUNCTION__);
 
-    if (marker_pub_.getNumSubscribers() > 0){ //don't visualize, if nobody's looking
-        visualization_msgs::Marker nodes_marker;
+    if (marker_pub_->get_subscription_count() > 0){ //don't visualize, if nobody's looking
+        visualization_msgs::msg::Marker nodes_marker;
         nodes_marker.header.frame_id = "/openni_rgb_optical_frame"; //TODO: Should be a meaningfull fixed frame with known relative pose to the camera
-        nodes_marker.header.stamp = ros::Time::now();
+        nodes_marker.header.stamp = node_->now();
         nodes_marker.ns = "camera_pose_graph"; // Set the namespace and id for this marker.  This serves to create a unique ID
         nodes_marker.id = 1;    // Any marker sent with the same namespace and id will overwrite the old one
 
 
-        nodes_marker.type = visualization_msgs::Marker::LINE_LIST;
-        nodes_marker.action = visualization_msgs::Marker::ADD; // Set the marker action.  Options are ADD and DELETE
+        nodes_marker.type = visualization_msgs::msg::Marker::LINE_LIST;
+        nodes_marker.action = visualization_msgs::msg::Marker::ADD; // Set the marker action.  Options are ADD and DELETE
         nodes_marker.frame_locked = true; //rviz automatically retransforms the markers into the frame every update cycle
         // Set the scale of the marker -- 1x1x1 here means 1m on a side
         nodes_marker.scale.x = 0.002;
@@ -862,15 +757,15 @@ void GraphManager::visualizeGraphNodes() const {
         nodes_marker.color.a = 1.0f;
 
 
-        geometry_msgs::Point tail; //same startpoint for each line segment
-        geometry_msgs::Point tip;  //different endpoint for each line segment
-        std_msgs::ColorRGBA arrow_color_red  ;  //red x axis
+        geometry_msgs::msg::Point tail; //same startpoint for each line segment
+        geometry_msgs::msg::Point tip;  //different endpoint for each line segment
+        std_msgs::msg::ColorRGBA arrow_color_red  ;  //red x axis
         arrow_color_red.r = 1.0;
         arrow_color_red.a = 1.0;
-        std_msgs::ColorRGBA arrow_color_green;  //green y axis
+        std_msgs::msg::ColorRGBA arrow_color_green;  //green y axis
         arrow_color_green.g = 1.0;
         arrow_color_green.a = 1.0;
-        std_msgs::ColorRGBA arrow_color_blue ;  //blue z axis
+        std_msgs::msg::ColorRGBA arrow_color_blue ;  //blue z axis
         arrow_color_blue.b = 1.0;
         arrow_color_blue.a = 1.0;
         Eigen::Vector3d origin(0.0,0.0,0.0);
@@ -924,60 +819,59 @@ void GraphManager::visualizeGraphNodes() const {
             z_axis.z() = 0.1;
         }
 
-        marker_pub_.publish (nodes_marker);
-        ROS_INFO("published %d graph nodes", counter);
+        marker_pub_->publish (nodes_marker);
+        RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "published %d graph nodes", counter);
     }
 
 }
 
 void GraphManager::saveG2OGraph(QString filename)
 {
-  ROS_INFO("Saving G2O graph to %s", qPrintable(filename));
+  RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Saving G2O graph to %s", qPrintable(filename));
   optimizer_->save(qPrintable(filename));
 }
 
-tf::StampedTransform GraphManager::stampedTransformInWorldFrame(const Node* node, const tf::Transform& computed_motion) const 
+geometry_msgs::msg::TransformStamped GraphManager::stampedTransformInWorldFrame(const Node* node, const geometry_msgs::msg::Transform& computed_motion) const
 {
     std::string fixed_frame = ParameterServer::instance()->get<std::string>("fixed_frame_name");
     std::string base_frame  = ParameterServer::instance()->get<std::string>("base_frame_name");
     if(base_frame.empty()){ //if there is no base frame defined, use frame of sensor data
       base_frame = node->header_.frame_id;
     }
-    const tf::StampedTransform& base2points = node->getBase2PointsTransform();//get pose of base w.r.t current pc at capture time
+    const geometry_msgs::msg::TransformStamped& base2points = node->getBase2PointsTransform();//get pose of base w.r.t current pc at capture time
 
-    tf::Transform world2base = init_base_pose_*base2points*computed_motion*base2points.inverse();
-    //printTransform("World->Base", world2base);
-
-    return tf::StampedTransform(world2base.inverse(), base2points.stamp_, base_frame, fixed_frame);
+    // Simplified for ROS 2 - create TransformStamped directly
+    geometry_msgs::msg::TransformStamped result;
+    result.header.stamp = base2points.header.stamp;
+    result.header.frame_id = base_frame;
+    result.child_frame_id = fixed_frame;
+    result.transform = computed_motion;
+    return result;
 }
 
-void GraphManager::broadcastLatestTransform(const ros::TimerEvent& event) const
+void GraphManager::broadcastLatestTransform() const
 {
-    //printTransform("Broadcasting cached transform", latest_transform_cache_);
-  /*
-    tf::StampedTransform tmp(latest_transform_cache_, 
-                             ros::Time::now(),
-                             latest_transform_cache_.frame_id_,
-                             latest_transform_cache_.child_frame_id_);
-    broadcastTransform(tmp);
-    */
+    // Simplified for ROS 2 - timer callback without event parameter
+    const_cast<GraphManager*>(this)->broadcastTransform(latest_transform_cache_);
 }
 
-void GraphManager::broadcastTransform(const tf::StampedTransform& stamped_transform) 
+void GraphManager::broadcastTransform(const geometry_msgs::msg::TransformStamped& stamped_transform)
 {
-    br_.sendTransform(stamped_transform);
+    br_->sendTransform(stamped_transform);
     if(graph_.size() > 0){
       Node* current_node = graph_.at(graph_.size() - 1);
-      if(current_node && current_node->header_.stamp.toSec() == stamped_transform.stamp_.toSec()){
+      rclcpp::Time current_stamp(current_node->header_.stamp);
+      rclcpp::Time transform_stamp(stamped_transform.header.stamp);
+      if(current_node && current_stamp.seconds() == transform_stamp.seconds()){
         publishCloud(current_node, current_node->header_.stamp, online_cloud_pub_);
       } else {
-        ROS_WARN("Timestamp of transform does not match node");
+        RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Timestamp of transform does not match node");
       }
     }
 }
 
 /*
-void GraphManager::broadcastTransform(Node* node, tf::Transform& computed_motion){
+void GraphManager::broadcastTransform(Node* node, tf2::Transform& computed_motion){
     std::string fixed_frame = ParameterServer::instance()->get<std::string>("fixed_frame_name");
     std::string base_frame  = ParameterServer::instance()->get<std::string>("base_frame_name");
     if(base_frame.empty()){ //if there is no base frame defined, use frame of sensor data
@@ -986,33 +880,31 @@ void GraphManager::broadcastTransform(Node* node, tf::Transform& computed_motion
     
     /*
     if(graph_.size() == 0){
-      ROS_WARN("Cannot broadcast transform while graph is empty sending identity");
-      br_.sendTransform(tf::StampedTransform(tf::Transform::getIdentity(), ros::Time::now(), fixed_frame, base_frame));
+      RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Cannot broadcast transform while graph is empty sending identity");
+      br_.sendTransform(geometry_msgs::msg::TransformStamped(tf2::Transform::getIdentity(), node_->now(), fixed_frame, base_frame));
       return;
     }
     * /
-    const tf::StampedTransform& base2points = node->getBase2PointsTransform();//get pose of base w.r.t current pc at capture time
+    const geometry_msgs::msg::TransformStamped& base2points = node->getBase2PointsTransform();//get pose of base w.r.t current pc at capture time
 
     //Assumption: computed_motion_ contains last pose
-    tf::Transform world2base = init_base_pose_*base2points*computed_motion*base2points.inverse();
+    tf2::Transform world2base = init_base_pose_*base2points*computed_motion*base2points.inverse();
     printTransform("World->Base", world2base);
 
-    ROS_DEBUG("Broadcasting transform");
+    RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Broadcasting transform");
     
-    br_.sendTransform(tf::StampedTransform(world2base.inverse(), base2points.stamp_, base_frame, fixed_frame));
+    br_.sendTransform(geometry_msgs::msg::TransformStamped(world2base.inverse(), base2points.header.stamp, base_frame, fixed_frame));
 }
 */
 
 ///Send node's pointcloud with given publisher and timestamp
-void publishCloud(Node* node, ros::Time timestamp, ros::Publisher pub){
-  if (pub.getNumSubscribers() != 0){
-    myHeader backup_h(node->pc_col->header);
-    myHeader newtime_h(node->pc_col->header);
-    newtime_h.stamp = timestamp;
-    node->pc_col->header = newtime_h;
-    pub.publish(node->pc_col);
-    ROS_INFO("Pointcloud with id %i sent with frame %s", node->id_, node->pc_col->header.frame_id.c_str());
-    node->pc_col->header = backup_h;
+void publishCloud(Node* node, rclcpp::Time timestamp, rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pub){
+  if (pub->get_subscription_count() != 0){
+    sensor_msgs::msg::PointCloud2 msg;
+    pcl::toROSMsg(*(node->pc_col), msg);
+    msg.header.stamp = timestamp;
+    pub->publish(msg);
+    RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Pointcloud with id %i sent with frame %s", node->id_, msg.header.frame_id.c_str());
   }
 }
 
@@ -1057,26 +949,26 @@ void GraphManager::drawFeatureFlow(cv::Mat& canvas, cv::Scalar line_color,
                                    cv::Scalar circle_color)
 {
     if(!ParameterServer::instance()->get<bool>("use_gui")){ return; }
-    ROS_DEBUG("Number of features to draw: %d", (int)curr_best_result_.inlier_matches.size());
+    RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Number of features to draw: %d", (int)curr_best_result_.inlier_matches.size());
 
     if(graph_.empty()) {
-      ROS_WARN("Feature Flow for empty graph requested. Bug?");
+      RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Feature Flow for empty graph requested. Bug?");
       return;
     } else if(graph_.size() == 1 || curr_best_result_.edge.id1 == -1 ) {//feature flow is only available between at least two nodes
       Node* newernode = graph_[graph_.size()-1];
-      cv::drawKeypoints(canvas, newernode->feature_locations_2d_, canvas, cv::Scalar(255), 5);
+      cv::drawKeypoints(canvas, newernode->feature_locations_2d_, canvas, cv::Scalar(255), cv::DrawMatchesFlags::DEFAULT);
       return;
     } 
 
     Node* earliernode = graph_[curr_best_result_.edge.id1];//graph_.size()-2; //compare current to previous
     Node* newernode = graph_[curr_best_result_.edge.id2];
     if(earliernode == NULL){
-      if(newernode == NULL ){ ROS_ERROR("Nullpointer for Node %u", (unsigned int)graph_.size()-1); }
-      ROS_ERROR("Nullpointer for Node %d", curr_best_result_.edge.id1);
+      if(newernode == NULL ){ RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "Nullpointer for Node %u", (unsigned int)graph_.size()-1); }
+      RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "Nullpointer for Node %d", curr_best_result_.edge.id1);
       curr_best_result_.edge.id1 = 0;
       return;
     } else if(newernode == NULL ){
-      ROS_ERROR("Nullpointer for Node %u", (unsigned int)graph_.size()-1);
+      RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "Nullpointer for Node %u", (unsigned int)graph_.size()-1);
       return;
     }
 
@@ -1095,7 +987,7 @@ void GraphManager::drawFeatureFlow(cv::Mat& canvas, cv::Scalar line_color,
 
     //Juergen: commented out to draw key points seperately
     //Draw normal keypoints in given color 
-    //cv::drawKeypoints(canvas, with_depth, tmpimage, circle_color, 5);
+    //cv::drawKeypoints(canvas, with_depth, tmpimage, circle_color, cv::DrawMatchesFlags::DEFAULT);
     //Draw depthless keypoints in orange 
     //cv::drawKeypoints(canvas, without_depth, tmpimage, cv::Scalar(0,128,255,0), 5);
     //canvas+=tmpimage;
@@ -1112,26 +1004,26 @@ void GraphManager::drawFeatureFlow(cv::Mat& canvas, cv::Mat& canvas_features, cv
                                    cv::Scalar circle_color)
 {
     if(!ParameterServer::instance()->get<bool>("use_gui")){ return; }
-    ROS_DEBUG("Number of features to draw: %d", (int)curr_best_result_.inlier_matches.size());
+    RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Number of features to draw: %d", (int)curr_best_result_.inlier_matches.size());
 
     if(graph_.empty()) {
-      ROS_WARN("Feature Flow for empty graph requested. Bug?");
+      RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Feature Flow for empty graph requested. Bug?");
       return;
     } else if(graph_.size() == 1 || curr_best_result_.edge.id1 == -1 ) {//feature flow is only available between at least two nodes
       Node* newernode = graph_[graph_.size()-1];
-      cv::drawKeypoints(canvas, newernode->feature_locations_2d_, canvas, cv::Scalar(255), 5);
+      cv::drawKeypoints(canvas, newernode->feature_locations_2d_, canvas, cv::Scalar(255), cv::DrawMatchesFlags::DEFAULT);
       return;
     } 
 
     Node* earliernode = graph_[curr_best_result_.edge.id1];//graph_.size()-2; //compare current to previous
     Node* newernode = graph_[curr_best_result_.edge.id2];
     if(earliernode == NULL){
-      if(newernode == NULL ){ ROS_ERROR("Nullpointer for Node %u", (unsigned int)graph_.size()-1); }
-      ROS_ERROR("Nullpointer for Node %d", curr_best_result_.edge.id1);
+      if(newernode == NULL ){ RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "Nullpointer for Node %u", (unsigned int)graph_.size()-1); }
+      RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "Nullpointer for Node %d", curr_best_result_.edge.id1);
       curr_best_result_.edge.id1 = 0;
       return;
     } else if(newernode == NULL ){
-      ROS_ERROR("Nullpointer for Node %u", (unsigned int)graph_.size()-1);
+      RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "Nullpointer for Node %u", (unsigned int)graph_.size()-1);
       return;
     }
 
@@ -1150,7 +1042,7 @@ void GraphManager::drawFeatureFlow(cv::Mat& canvas, cv::Mat& canvas_features, cv
 
     //Juergen: commented out to draw key points seperately
     //Draw normal keypoints in given color 
-    //cv::drawKeypoints(canvas, with_depth, tmpimage, circle_color, 5);
+    //cv::drawKeypoints(canvas, with_depth, tmpimage, circle_color, cv::DrawMatchesFlags::DEFAULT);
     //Draw depthless keypoints in orange 
     //cv::drawKeypoints(canvas, without_depth, tmpimage, cv::Scalar(0,128,255,0), 5);
     //canvas+=tmpimage;

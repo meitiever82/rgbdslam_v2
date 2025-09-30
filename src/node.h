@@ -22,14 +22,14 @@
 #define PCL_NO_PRECOMPILE
 #endif
 
-#include "ros/ros.h"
+#include <rclcpp/rclcpp.hpp>
 #include <vector>
 #include <opencv2/core/core.hpp>
 #include <opencv2/features2d/features2d.hpp>
 #include <Eigen/Core>
 //#include <image_geometry/pinhole_camera_model.h>
-#include <sensor_msgs/PointCloud2.h>
-#include <sensor_msgs/CameraInfo.h>
+#include <sensor_msgs/msg/point_cloud2.hpp>
+#include <sensor_msgs/msg/camera_info.hpp>
 /*
 #include <pcl/registration/icp.h>
 #include <pcl/registration/impl/icp.hpp>
@@ -38,7 +38,8 @@
 */
 #include "parameter_server.h"
 //for ground truth
-#include <tf/transform_datatypes.h>
+#include <tf2/LinearMath/Transform.h>
+#include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 #include <QMutex>
 
 #ifdef USE_ICP_BIN
@@ -64,7 +65,7 @@ public:
 	Node(const cv::Mat& visual,
 			 const cv::Mat& depth,
 			 const cv::Mat& detection_mask,
-       const sensor_msgs::CameraInfoConstPtr& cam_info, 
+       const sensor_msgs::msg::CameraInfo::ConstSharedPtr& cam_info, 
        myHeader depth_header,
 			 cv::Ptr<cv::Feature2D> detector,
 			 cv::Ptr<cv::DescriptorExtractor> extractor);
@@ -86,17 +87,17 @@ public:
   //MatchingResult matchNodePair2(const Node* older_node);
 
   ///Transform, e.g., from Joint/Wheel odometry
-  void setOdomTransform(tf::StampedTransform odom);
+  void setOdomTransform(geometry_msgs::msg::TransformStamped odom);
   ///Transform, e.g., from MoCap
-  void setGroundTruthTransform(tf::StampedTransform gt);
+  void setGroundTruthTransform(geometry_msgs::msg::TransformStamped gt);
   ///Transform, e.g., from kinematics
-  void setBase2PointsTransform(tf::StampedTransform& b2p);
+  void setBase2PointsTransform(geometry_msgs::msg::TransformStamped& b2p);
   ///Transform, e.g., from Joint/Wheel odometry
-  tf::StampedTransform getOdomTransform() const;
+  geometry_msgs::msg::TransformStamped getOdomTransform() const;
   ///Transform, e.g., from MoCap
-  tf::StampedTransform getGroundTruthTransform() const;
+  geometry_msgs::msg::TransformStamped getGroundTruthTransform() const;
   ///Transform, e.g., from kinematics
-  tf::StampedTransform getBase2PointsTransform() const;
+  geometry_msgs::msg::TransformStamped getBase2PointsTransform() const;
 
 	///Compute the relative transformation between the nodes
 	bool getRelativeTransformationTo(const Node* target_node, 
@@ -156,7 +157,7 @@ public:
 	int vertex_id_;   //<id of the corresponding vertex in the g2o graph
   bool valid_tf_estimate_;      //<Flags whether the data of this node should be considered for postprocessing steps, e.g., visualization, trajectory, map creation
   bool matchable_;        //< Flags whether the data for matching is (still) available
-  ros::Time timestamp_; 		//< Time of the data belonging to the node
+  rclcpp::Time timestamp_; 		//< Time of the data belonging to the node
   bool has_odometry_edge_;
   bool odometry_set_;
   pointcloud_type::Ptr pc_col;
@@ -194,18 +195,18 @@ public:
                  const cv::flann::SearchParams& params) const;
 
   myHeader header_;
-  const sensor_msgs::CameraInfo& getCamInfo() const {return cam_info_;}
+  const sensor_msgs::msg::CameraInfo& getCamInfo() const {return cam_info_;}
 
 protected:
   const cv::flann::Index* getFlannIndex() const;
   static QMutex gicp_mutex;
   static QMutex siftgpu_mutex;
 	mutable cv::flann::Index* flannIndex;
-  tf::StampedTransform base2points_; //!<contains the transformation from the base (defined on param server) to the point_cloud
-  tf::StampedTransform ground_truth_transform_;//!<contains the transformation from the mocap system
-  tf::StampedTransform odom_transform_;        //!<contains the transformation from the wheel encoders/joint states
+  geometry_msgs::msg::TransformStamped base2points_; //!<contains the transformation from the base (defined on param server) to the point_cloud
+  geometry_msgs::msg::TransformStamped ground_truth_transform_;//!<contains the transformation from the mocap system
+  geometry_msgs::msg::TransformStamped odom_transform_;        //!<contains the transformation from the wheel encoders/joint states
   int initial_node_matches_;
-  sensor_msgs::CameraInfo cam_info_; 
+  sensor_msgs::msg::CameraInfo cam_info_; 
   //void computeKeypointDepthStats(const cv::Mat& depth_img, const std::vector<cv::KeyPoint> keypoints);
 
 #ifdef USE_SIFT_GPU
@@ -218,7 +219,7 @@ protected:
 	void projectTo3DSiftGPU(std::vector<cv::KeyPoint>& feature_locations_2d,
                           std::vector<Eigen::Vector4f, Eigen::aligned_allocator<Eigen::Vector4f> >& feature_locations_3d,
                           const cv::Mat& depth,
-                          const sensor_msgs::CameraInfoConstPtr& cam_info,
+                          const sensor_msgs::msg::CameraInfo::ConstSharedPtr& cam_info,
                           std::vector<float>& descriptors_in, cv::Mat& descriptors_out);
 #endif
 	//! return the 3D projection of valid keypoints using information from the point cloud and remove invalid keypoints (NaN depth) 
@@ -229,7 +230,7 @@ protected:
 	void projectTo3D(std::vector<cv::KeyPoint>& feature_locations_2d,
                    std::vector<Eigen::Vector4f, Eigen::aligned_allocator<Eigen::Vector4f> >& feature_locations_3d,
                    const cv::Mat& depth,
-                   const sensor_msgs::CameraInfoConstPtr& cam_info);
+                   const sensor_msgs::msg::CameraInfo::ConstSharedPtr& cam_info);
 
 
 	///Get the norm of the translational part of an affine matrix (Helper for isBigTrafo)

@@ -7,34 +7,32 @@ myHeader::myHeader()
 }
 
 myHeader::myHeader(pcl::PCLHeader h) {
-  std_msgs::Header rh = pcl_conversions::fromPCL(h);
+  std_msgs::msg::Header rh = pcl_conversions::fromPCL(h);
   fromRosHeader(rh);
 }
 
-myHeader::myHeader(std_msgs::Header rh){
+myHeader::myHeader(std_msgs::msg::Header rh){
   fromRosHeader(rh);
 }
 
-myHeader::myHeader(uint32_t aseq, ros::Time astamp, std::string aframe_id)
+myHeader::myHeader(uint32_t aseq, rclcpp::Time astamp, std::string aframe_id)
 {
   seq = aseq;
   stamp = astamp;
   frame_id = aframe_id;
 }
 
-std_msgs::Header myHeader::toRosHeader()
+std_msgs::msg::Header myHeader::toRosHeader()
 {
-  std_msgs::Header rh;
-  rh.seq = seq;
-  rh.stamp = stamp;
+  std_msgs::msg::Header rh;
+  rh.stamp = rclcpp::Time(stamp).operator builtin_interfaces::msg::Time();
   rh.frame_id = frame_id;
   return rh;
 }
 
 
-void myHeader::fromRosHeader(std_msgs::Header rh){
-  seq = rh.seq;
-  stamp = rh.stamp;
+void myHeader::fromRosHeader(std_msgs::msg::Header rh){
+  stamp = rclcpp::Time(rh.stamp);
   frame_id = rh.frame_id;
 }
 
@@ -43,7 +41,7 @@ myHeader::operator pcl::PCLHeader()
 {
   return pcl_conversions::toPCL(this->toRosHeader());
 }
-myHeader::operator std_msgs::Header()
+myHeader::operator std_msgs::msg::Header()
 {
   return this->toRosHeader();
 }

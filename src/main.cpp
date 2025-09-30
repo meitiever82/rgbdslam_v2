@@ -114,6 +114,9 @@ int main(int argc, char** argv)
   //create thread object, to run the ros event processing loop in parallel to the qt loop
   QtROS qtRos(argc, argv, "rgbdslam"); //ros node name & namespace
 
+  // Set the node handle in ParameterServer for ROS 2 parameter access
+  ParameterServer::instance()->setNodeHandle(qtRos.getNodeHandle());
+
   //Depending an use_gui on the Parameter Server, a gui- or a headless application is used
   QCoreApplication* app;
   if(ParameterServer::instance()->get<bool>("use_gui")) {
@@ -122,11 +125,11 @@ int main(int argc, char** argv)
     app = new QCoreApplication(argc, argv);
   }
 
-  GraphManager graph_mgr;
+  GraphManager graph_mgr(qtRos.getNodeHandle());
   //Instantiate the kinect image listener
-  OpenNIListener listener(&graph_mgr);
+  OpenNIListener listener(&graph_mgr, qtRos.getNodeHandle());
   std::string bagfile_name = ParameterServer::instance()->get<std::string>("bagfile_name");
-  if(!bagfile_name.empty()) 
+  if(!bagfile_name.empty())
   {
     QObject::connect(&listener, SIGNAL(bagFinished()), app, SLOT(quit()));
     QObject::connect(&listener, SIGNAL(bagFinished()), &qtRos, SLOT(quitNow()));
@@ -141,10 +144,10 @@ int main(int argc, char** argv)
       gui_connections(gui, &graph_mgr, &listener);
       ui_connections(gui, &graph_mgr, &listener);//common connections for the user interfaces
   } else {
-      ROS_WARN("Running without graphical user interface! See README or wiki page for how to interact with RGBDSLAM.");
+      RCLCPP_WARN(qtRos.getNodeHandle()->get_logger(), "Running without graphical user interface! See README or wiki page for how to interact with RGBDSLAM.");
   }
   //Create Ros service interface with or without gui
-  RosUi ui("rgbdslam"); //ui namespace for service calls
+  RosUi ui("rgbdslam", qtRos.getNodeHandle()); //ui namespace for service calls
   ui_connections(&ui, &graph_mgr, &listener);//common connections for the user interfaces
 
   //If one thread receives a exit signal from the user, signal the other thread to quit too
@@ -153,8 +156,7 @@ int main(int argc, char** argv)
 
   qtRos.start();// Run main loop.
   app->exec();
-  //if(ros::ok()) ros::shutdown();//If not yet done through the qt connection
-  //ros::waitForShutdown(); //not sure if necessary. 
+  //if(rclcpp::ok()) rclcpp::shutdown();//If not yet done through the qt connection
   delete app;
 }
 

@@ -79,7 +79,7 @@ SiftGPUWrapper::SiftGPUWrapper() {
 
 
     if (siftgpu->CreateContextGL() != SiftGPU::SIFTGPU_FULL_SUPPORTED) {
-        ROS_ERROR("Can't create OpenGL context! SiftGPU cannot be used.");
+        RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "Can't create OpenGL context! SiftGPU cannot be used.");
         error = true;
     }
 
@@ -104,7 +104,7 @@ void SiftGPUWrapper::destroyInstance() {
 }
 SiftGPUWrapper* SiftGPUWrapper::getInstance() {
     if (instance == NULL) {
-        ROS_DEBUG("Creating SiftGPU Instance");
+        RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Creating SiftGPU Instance");
         instance = new SiftGPUWrapper();
     }
     return instance;
@@ -114,7 +114,7 @@ void SiftGPUWrapper::detect(const cv::Mat& image, std::vector<cv::KeyPoint>& key
     ScopedTimer s(__FUNCTION__);
     if (error) {
         keypoints.clear();
-        ROS_FATAL("SiftGPU cannot be used. Detection of keypoints failed");
+        RCLCPP_FATAL(rclcpp::get_logger("rgbdslam"), "SiftGPU cannot be used. Detection of keypoints failed");
     }
 
     //get image
@@ -142,10 +142,10 @@ void SiftGPUWrapper::detect(const cv::Mat& image, std::vector<cv::KeyPoint>& key
     }
 
     gpu_mutex.lock();
-    ROS_DEBUG("SIFTGPU: cols: %d, rows: %d", image.cols, image.rows);
+    RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "SIFTGPU: cols: %d, rows: %d", image.cols, image.rows);
     if (siftgpu->RunSIFT(image.cols, image.rows, data, GL_LUMINANCE, GL_UNSIGNED_BYTE)) {
         num_features = siftgpu->GetFeatureNum();
-        ROS_DEBUG("Number of features found: %i", num_features);
+        RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Number of features found: %i", num_features);
         descriptors.resize(128 * num_features);
         //descriptors = new float[128 * num_features];
         if(keypoints.size() == 0){
@@ -154,7 +154,7 @@ void SiftGPUWrapper::detect(const cv::Mat& image, std::vector<cv::KeyPoint>& key
         }
         siftgpu->GetFeatureVector(NULL, &descriptors[0]);
     } else {
-        ROS_WARN("SIFTGPU->RunSIFT() failed!");
+        RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "SIFTGPU->RunSIFT() failed!");
     }
 
     //copy to opencv structure
@@ -185,7 +185,7 @@ int SiftGPUWrapper::match(
     int number = matcher->GetSiftMatch(num1, match_buf, 0.9, 0.9);
 
     if (matches->size() != 0) {
-        ROS_WARN("Clearing matches vector!");
+        RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Clearing matches vector!");
         matches->clear();
     }
 
@@ -204,7 +204,7 @@ int SiftGPUWrapper::match(
         if (counter > 0.5 * number) {
             matches->clear();
             sumDistances = 0;
-            ROS_ERROR("Matches bad due to context error");
+            RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "Matches bad due to context error");
             break;
         }
 
@@ -217,7 +217,7 @@ int SiftGPUWrapper::match(
         match.distance = sqrt(sum);
         sumDistances += match.distance;
         matches->push_back(match);
-        ROS_DEBUG("Matched Features %d and %d with distance of %f. Sum: %f", match.queryIdx, match.trainIdx, match.distance, sumDistances);
+        RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Matched Features %d and %d with distance of %f. Sum: %f", match.queryIdx, match.trainIdx, match.distance, sumDistances);
     }
 
     delete[] match_buf;
@@ -230,11 +230,11 @@ void SiftGPUWrapper::initializeMatcher() {
     gpu_mutex.lock();
     matcher = CreateNewSiftMatchGPU(4096);
     if (!matcher->VerifyContextGL()) {
-        ROS_FATAL("Can't create OpenGL context! SiftGPU Matcher cannot be used.\nYou probably have no OpenGL support. You can use a different type of matcher though, e.g. FLANN.");
+        RCLCPP_FATAL(rclcpp::get_logger("rgbdslam"), "Can't create OpenGL context! SiftGPU Matcher cannot be used.\nYou probably have no OpenGL support. You can use a different type of matcher though, e.g. FLANN.");
         error = true;
         return;
     }
-    ROS_INFO("SiftGPU matcher initialized successfully.");
+    RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "SiftGPU matcher initialized successfully.");
     isMatcherInitialized = true;
     gpu_mutex.unlock();
 }

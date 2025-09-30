@@ -19,27 +19,27 @@
 
 QtROS::QtROS(int argc, char *argv[], const char* node_name) {
   std::cout << "Initializing Node...\n";
-  ros::init(argc, argv, node_name);
-  n = new ros::NodeHandle(node_name); //Use node name as Ros Namespace
-  ROS_INFO("Connected to roscore");
-  quitfromgui = false; 
+  rclcpp::init(argc, argv);
+  node_ = rclcpp::Node::make_shared(node_name); //Use node name as Ros Namespace
+  RCLCPP_INFO(node_->get_logger(), "Connected to ROS 2");
+  quitfromgui = false;
 }
 
-void QtROS::quitNow(){ 
-  quitfromgui = true; 
+void QtROS::quitNow(){
+  quitfromgui = true;
 }
 
-void QtROS::run(){ 
-  ros::Rate r(30); // 30 hz. Kinect has 30hz and we are far from processing every frame anyhow.
-  while(ros::ok() && !quitfromgui) {
-    ros::spinOnce(); 
-    r.sleep();}
+void QtROS::run(){
+  rclcpp::Rate r(30); // 30 hz. Kinect has 30hz and we are far from processing every frame anyhow.
+  while(rclcpp::ok() && !quitfromgui) {
+    rclcpp::spin_some(node_);
+    r.sleep();
+  }
   if (!quitfromgui) {
     Q_EMIT rosQuits();
-    ROS_INFO("ROS-Node Terminated\n"); 
-    ros::shutdown();//Not sure if necessary
+    RCLCPP_INFO(node_->get_logger(), "ROS-Node Terminated");
+    rclcpp::shutdown();//Not sure if necessary
   }
-  ros::Duration d(0.5);
-  d.sleep();
+  rclcpp::sleep_for(std::chrono::milliseconds(500));
   exit(0);//Try Quick Exit
 }

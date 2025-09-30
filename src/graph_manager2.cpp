@@ -24,10 +24,10 @@
 
 void GraphManager::toggleMapping(bool mappingOn){
   QMutexLocker locker(&optimizer_mutex_);
-  ROS_INFO_COND(mappingOn, "Switching mapping back on");
-  ROS_INFO_COND(!mappingOn, "Switching mapping off: Localization continues");
+  if(mappingOn) RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Switching mapping back on");
+  if(!mappingOn) RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Switching mapping off: Localization continues");
   localization_only_ = !mappingOn;
-  ROS_ERROR("Implementation of localization only broken");
+  RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "Implementation of localization only broken");
 #ifdef DO_FEATURE_OPTIMIZATION
   optimizer_->setFixed(landmark_vertices, localization_only_);
 #endif
@@ -39,28 +39,28 @@ bool GraphManager::isBusy(){
 }
 
 void GraphManager::clearPointClouds() {
-  ROS_WARN("Clearing PointCloud. They will not be available for save/send, EMM.");
-  BOOST_REVERSE_FOREACH(GraphNodeType entry, graph_){
-    entry.second->clearPointCloud();
+  RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Clearing PointCloud. They will not be available for save/send, EMM.");
+  for(auto it = graph_.rbegin(); it != graph_.rend(); ++it){
+    it->second->clearPointCloud();
   }
 }
 
 void GraphManager::clearPointCloud(pointcloud_type const * pc) {
-  ROS_DEBUG("Should clear cloud at %p", pc);
-  BOOST_REVERSE_FOREACH(GraphNodeType entry, graph_){
-    if(entry.second->pc_col.get() == pc){
-      entry.second->clearPointCloud();
-      ROS_WARN("Cleared PointCloud after rendering to openGL list. It will not be available for save/send.");
+  RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Should clear cloud at %p", pc);
+  for(auto it = graph_.rbegin(); it != graph_.rend(); ++it){
+    if(it->second->pc_col.get() == pc){
+      it->second->clearPointCloud();
+      RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Cleared PointCloud after rendering to openGL list. It will not be available for save/send.");
       return;
     }
-    ROS_DEBUG("Compared to node %d (cloud at %p has size %zu)", entry.first, entry.second->pc_col.get(), entry.second->pc_col->points.size());
+    RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Compared to node %d (cloud at %p has size %zu)", it->first, it->second->pc_col.get(), it->second->pc_col->points.size());
   }
-  ROS_WARN("Should Clear cloud at %p, but didn't find it in any node.", pc);
+  RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Should Clear cloud at %p, but didn't find it in any node.", pc);
 }
 
 void GraphManager::deleteLastFrame(){
     if(graph_.size() <= 1) {
-      ROS_INFO("Resetting, as the only node is to be deleted");
+      RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Resetting, as the only node is to be deleted");
       reset_request_ = true;
       Q_EMIT deleteLastNode();
       return;
@@ -70,7 +70,7 @@ void GraphManager::deleteLastFrame(){
 
     Q_EMIT deleteLastNode();
     optimizeGraph();//s.t. the effect of the removed edge transforms are removed to
-    ROS_INFO("Removed most recent node");
+    RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Removed most recent node");
     Q_EMIT setGUIInfo("Removed most recent node");
     //Q_EMIT setGraphEdges(getGraphEdges());
     //updateTransforms needs to be last, as it triggers a redraw
@@ -85,25 +85,22 @@ GraphManager::~GraphManager() {
   //TODO: delete all Nodes
     //for (unsigned int i = 0; i < optimizer_->vertices().size(); ++i) {
     //Q_FOREACH(Node* node, graph_) { delete node; }
-    BOOST_FOREACH(GraphNodeType entry, graph_) { 
-      delete entry.second; 
+    for(auto& entry : graph_) {
+      delete entry.second;
     }
     graph_.clear();
     QMutexLocker locker(&optimizer_mutex_);
     QMutexLocker locker2(&optimization_mutex_);
     //delete (optimizer_); optimizer_=NULL; //FIXME: this leads to a double free corruption. Bug in g2o?
-    ransac_marker_pub_.shutdown();
-    whole_cloud_pub_.shutdown();
-    marker_pub_.shutdown();
-    batch_cloud_pub_.shutdown();
+    // ROS 2 publishers don't have shutdown(), they're automatically cleaned up
 
 }
 
 //WARNING: Dangerous
 void GraphManager::deleteFeatureInformation() {
-  ROS_WARN("Clearing out Feature information from nodes");
+  RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Clearing out Feature information from nodes");
   //Q_FOREACH(Node* node, graph_) {
-  BOOST_FOREACH(GraphNodeType entry, graph_){
+  for(auto& entry : graph_){
     entry.second->clearFeatureInformation();
   }
 }

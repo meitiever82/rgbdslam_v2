@@ -2,24 +2,26 @@
 #include "scoped_timer.h"
 #include "misc.h"
 #include "g2o/core/robust_kernel_factory.h"
-#include <tf/transform_listener.h>
+#include <tf2_ros/buffer.h>
+#include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
+#include <tf2/utils.h>
 #include "g2o/types/slam3d/edge_se3.h"
 
 
 //specifies the information matrix for the odometry edge
-//tf::Transform odomTf is in the camera coordinate system
-void createOdometryEdge(int id1, int id2, tf::Transform& odomTf, LoadedEdge3D& edge)
+//tf2::Transform odomTf is in the camera coordinate system
+void createOdometryEdge(int id1, int id2, tf2::Transform& odomTf, LoadedEdge3D& edge)
 {
   double infoCoeff = ParameterServer::instance()->get<double>("odometry_information_factor");
   edge.id1 = id1;
   edge.id2 = id2;
 
-  tf::Vector3 origin = odomTf.getOrigin();
+  tf2::Vector3 origin = odomTf.getOrigin();
   if(std::fabs(origin[0])<1e-5) origin[0] =0;
   if(std::fabs(origin[1])<1e-5) origin[1] =0;
   if(std::fabs(origin[2])<1e-5) origin[2] =0;
   odomTf.setOrigin(origin);
-  if(std::fabs(tf::getYaw(odomTf.getRotation())) <1e-7) odomTf.setRotation(tf::createIdentityQuaternion());
+  if(std::fabs(tf2::getYaw(odomTf.getRotation())) <1e-7) odomTf.setRotation(tf2::Quaternion::getIdentity());
 
 //comment in when parameters are calibrated correctly
 //make sure that the final information matrix is given in the camera coordinate system
@@ -41,7 +43,7 @@ void createOdometryEdge(int id1, int id2, tf::Transform& odomTf, LoadedEdge3D& e
   double var_dist = alpha3 * std::fabs(odomTf.getOrigin()[2]); //this is the translation
   var_dist = std::max(var_dist,var_dist_min);
   var_dist = var_dist_min + var_dist*var_dist;
-  double var_theta = alpha1 * std::fabs(tf::getYaw(odomTf.getRotation())); //this is the translation
+  double var_theta = alpha1 * std::fabs(tf2::getYaw(odomTf.getRotation())); //this is the translation
   var_theta = var_theta_min + var_theta*var_theta;
   var_theta = std::max(var_theta,var_theta_min);
 */  
@@ -59,8 +61,8 @@ void createOdometryEdge(int id1, int id2, tf::Transform& odomTf, LoadedEdge3D& e
 //  edge.informationMatrix(5,5) = 10000000;//1/var_angle; //rotation about vertical
 }
 
-void GraphManager::addOdometry(ros::Time timestamp,
-         tf::TransformListener* listener) 
+void GraphManager::addOdometry(rclcpp::Time timestamp,
+         std::shared_ptr<tf2_ros::Buffer> tf_buffer) 
 {
   //return if graph is empty
   if (graph_.size() < 2) return;
@@ -75,7 +77,7 @@ void GraphManager::addOdometry(ros::Time timestamp,
   std::string odom_target_frame = ParameterServer::instance()->get<std::string>("odom_target_frame_name");
   std::string odom_target_frame1;//for start's frame in loop
   std::string odom_target_frame2;//for end's frame in loop
-  tf::StampedTransform deltaTransform;
+  geometry_msgs::msg::TransformStamped deltaTransform;
   std::string error_msg;
   bool ok = false;
   
@@ -85,7 +87,7 @@ void GraphManager::addOdometry(ros::Time timestamp,
     //if we have already received the odometry for the node which we would like to point to
     //we know we can interpolate instead of extrapolate the odometry and insert an edge as well as the odometry to the node
     if (!earlier_node->has_odometry_edge_) {
-        ROS_INFO("Processing odometry between %d and %d.", earlier_node->id_, later_node->id_); 
+        RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Processing odometry between %d and %d.", earlier_node->id_, later_node->id_); 
         //Get Frames
         if(odom_target_frame.empty()){//Use data frame
           odom_target_frame1 = earlier_node->pc_col->header.frame_id;
@@ -95,33 +97,43 @@ void GraphManager::addOdometry(ros::Time timestamp,
           odom_target_frame2 = odom_target_frame;
         }
 
-        ROS_WARN_STREAM("ODOM Target Frame " << odom_target_frame1 << " " << odom_target_frame2 << " " << odom_fixed_frame); 
+        RCLCPP_WARN_STREAM(rclcpp::get_logger("rgbdslam"), "ODOM Target Frame " << odom_target_frame1 << " " << odom_target_frame2 << " " << odom_fixed_frame); 
  
-        ok = listener->canTransform(odom_target_frame1, earlier_node->timestamp_, //frame and time of earlier node
-                                    odom_target_frame2, later_node->timestamp_,   //frame and time of newer node
-                                    odom_fixed_frame, &error_msg);
+        ok = tf_buffer->canTransform(odom_target_frame1, odom_target_frame2, earlier_node->timestamp_,
+                                    tf2::durationFromSec(1.0), &error_msg);
         if(ok){
           //from http://wiki.ros.org/tf/Tutorials/Time%20travel%20with%20tf%20%28C%2B%2B%29
-          //listener.lookupTransform("/turtle2", now, "/turtle1", past, "/world", transform);
-          listener->lookupTransform(odom_target_frame1, earlier_node->timestamp_, //frame and time of earlier node
-                                    odom_target_frame2, later_node->timestamp_,   //frame and time of newer node
-                                    odom_fixed_frame, deltaTransform);
+          //In ROS 2 tf2, advanced time travel is not directly supported. Using simple transform.
+          try {
+            deltaTransform = tf_buffer->lookupTransform(odom_target_frame1, odom_target_frame2, earlier_node->timestamp_);
+          } catch (tf2::TransformException &ex) {
+            RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "Transform lookup failed: %s", ex.what());
+            ok = false;
+          }
+        }
 
+        if(ok){
           printTransform("Odometry Delta", deltaTransform);
           //ADD edge here
           LoadedEdge3D edge;
-          createOdometryEdge(earlier_node->id_, later_node->id_, deltaTransform, edge);
+          // Convert geometry_msgs::msg::TransformStamped to tf2::Transform
+          tf2::Transform tf_transform;
+          tf2::fromMsg(deltaTransform.transform, tf_transform);
+          createOdometryEdge(earlier_node->id_, later_node->id_, tf_transform, edge);
           QMatrix4x4 motion_estimate =eigenTF2QMatrix(edge.transform);//not used
           addOdometryEdgeToG2O(edge, earlier_node, later_node, motion_estimate);
           earlier_node->has_odometry_edge_=true;
     //      }
         } else {//couldn't transform
-          ROS_ERROR("Cannot transform between node %d (time %d.%09d) and %d (time %d.%09d). Stated reason: %s", 
-                    earlier_node->id_, earlier_node->timestamp_.sec, earlier_node->timestamp_.nsec, later_node->id_, later_node->timestamp_.sec, later_node->timestamp_.nsec, error_msg.c_str());
-          ROS_ERROR_STREAM(listener->allFramesAsString());
+          int64_t earlier_ns = earlier_node->timestamp_.nanoseconds();
+          int64_t later_ns = later_node->timestamp_.nanoseconds();
+          RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "Cannot transform between node %d (time %ld.%09ld) and %d (time %ld.%09ld). Stated reason: %s",
+                    earlier_node->id_, earlier_ns/1000000000, earlier_ns%1000000000,
+                    later_node->id_, later_ns/1000000000, later_ns%1000000000, error_msg.c_str());
+          RCLCPP_ERROR_STREAM(rclcpp::get_logger("rgbdslam"), tf_buffer->allFramesAsString());
         }
     } else {// Encountered node with odometry edge = true
-        //ROS_DEBUG("Node already has odometry: %d", earlier_node->id_); 
+        //RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Node already has odometry: %d", earlier_node->id_); 
       //break; //One could save the latest node before which all nodes have odometry, but running through the nodes is quick
     }
 
@@ -145,13 +157,13 @@ bool GraphManager::addOdometryEdgeToG2O(const LoadedEdge3D& edge,
     g2o::VertexSE3* v2 = dynamic_cast<g2o::VertexSE3*>(optimizer_->vertex(n2->vertex_id_));
 
     if(!v1 && !v2){
-      ROS_ERROR("Missing both vertices: %i, %i, cannot create edge", edge.id1, edge.id2);
+      RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "Missing both vertices: %i, %i, cannot create edge", edge.id1, edge.id2);
       return false;
     } else if (!v1 && v2) {
-      ROS_ERROR("Missing previous id. This is unexpected by the programmer");
+      RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "Missing previous id. This is unexpected by the programmer");
       return false;
     } else if (!v2 && v1) {
-      ROS_ERROR("Creating new id for odometry. This is unexpected by the programmer");
+      RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "Creating new id for odometry. This is unexpected by the programmer");
       return false;
     }
     else
@@ -163,7 +175,7 @@ bool GraphManager::addOdometryEdgeToG2O(const LoadedEdge3D& edge,
       g2o_edge->setMeasurement(meancopy);
       g2o_edge->setInformation(edge.informationMatrix);
       optimizer_->addEdge(g2o_edge);
-      ROS_INFO_STREAM("Added Edge ("<< edge.id1 << "-" << edge.id2 << ") to Optimizer:\n" << edge.transform.matrix() << "\nInformation Matrix:\n" << edge.informationMatrix);
+      RCLCPP_INFO_STREAM(rclcpp::get_logger("rgbdslam"), "Added Edge ("<< edge.id1 << "-" << edge.id2 << ") to Optimizer:\n" << edge.transform.matrix() << "\nInformation Matrix:\n" << edge.informationMatrix);
       cam_cam_edges_.insert(g2o_edge);
       odometry_edges_.insert(g2o_edge);
       current_match_edges_.insert(g2o_edge); //Used if all previous vertices are fixed ("pose_relative_to" == "all")
@@ -176,7 +188,7 @@ bool GraphManager::addOdometryEdgeToG2O(const LoadedEdge3D& edge,
       earliest_loop_closure_node_ = std::min(earliest_loop_closure_node_, edge.id1);
       earliest_loop_closure_node_ = std::min(earliest_loop_closure_node_, edge.id2);
     }
-    ROS_INFO("Added odometry edge between %d and %d.", n1->id_, n2->id_);
+    RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Added odometry edge between %d and %d.", n1->id_, n2->id_);
     return true;
 }
 

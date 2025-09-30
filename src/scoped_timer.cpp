@@ -1,5 +1,5 @@
 #include "scoped_timer.h"
-#include <ros/console.h>
+#include <rclcpp/rclcpp.hpp>
 #include "parameter_server.h"
 
 ScopedTimer::ScopedTimer(const char* thename, bool only_for_logging, bool unconditional_logging)
@@ -26,7 +26,7 @@ ScopedTimer::~ScopedTimer(){
   if(unconditional_triggering || min_time > 0){
     double runtime = elapsed();
     if(unconditional_triggering || runtime > min_time){
-      ROS_INFO_STREAM_NAMED("timings", name << " runtime: "<< runtime <<" s");
+      RCLCPP_INFO_STREAM(rclcpp::get_logger("rgbdslam"),  name << " runtime: "<< runtime <<" s");
     }
   }
 #endif

@@ -16,27 +16,33 @@
  * along with RGBDSLAM.  If not, see <http://www.gnu.org/licenses/>.
  */
 #include <QMatrix4x4>
-#include <tf/transform_datatypes.h>
-#include <sensor_msgs/Image.h>
-#include <sensor_msgs/CameraInfo.h>
-#include <cv.h>
+#include <tf2/LinearMath/Transform.h>
+#include <geometry_msgs/msg/transform_stamped.hpp>
+#include <sensor_msgs/msg/image.hpp>
+#include <sensor_msgs/msg/camera_info.hpp>
+#include <opencv2/core.hpp>
 #include "point_types.h"
 #include "g2o/types/slam3d/vertex_se3.h"
 
 ///Overlay the monochrom edges and depth jumps
 void overlay_edges(cv::Mat visual, cv::Mat depth, cv::Mat& visual_edges, cv::Mat& depth_edges);
-///Print tf::Transform via ROS_INFO
-void printTransform(const char* name, const tf::Transform t) ;
-///Print tf::Transform via ROS_INFO
-void printTransform(const char* name, const tf::StampedTransform t) ;
+///Print tf2::Transform via ROS_INFO
+void printTransform(const char* name, const tf2::Transform t) ;
+///Print tf2::Transform via ROS_INFO
+void printTransform(const char* name, const geometry_msgs::msg::TransformStamped t) ;
 ///Write Transformation to textstream
-void logTransform(QTextStream& out, const tf::Transform& t, double timestamp, const char* label = NULL);
+void logTransform(QTextStream& out, const tf2::Transform& t, double timestamp, const char* label = NULL);
 void printQMatrix4x4(const char* name, const QMatrix4x4& m);
 
 ///Conversion Function
 QMatrix4x4    g2o2QMatrix(const g2o::SE3Quat se3) ;
 ///Conversion Function
-tf::Transform g2o2TF(     const g2o::SE3Quat se3) ;
+tf2::Transform g2o2TF(     const g2o::SE3Quat se3) ;
+///Create TransformStamped from tf2::Transform with timestamp and frame IDs
+geometry_msgs::msg::TransformStamped createTransformStamped(const tf2::Transform& transform,
+                                                             const rclcpp::Time& stamp,
+                                                             const std::string& frame_id,
+                                                             const std::string& child_frame_id);
 template <typename T >
 QMatrix4x4 eigenTF2QMatrix(const T& transf) 
 {
@@ -47,15 +53,15 @@ QMatrix4x4 eigenTF2QMatrix(const T& transf)
 }
 
 template <typename T >
-tf::Transform eigenTransf2TF(const T& transf) 
+tf2::Transform eigenTransf2TF(const T& transf)
 {
-    tf::Transform result;
-    tf::Vector3 translation;
+    tf2::Transform result;
+    tf2::Vector3 translation;
     translation.setX(transf.translation().x());
     translation.setY(transf.translation().y());
     translation.setZ(transf.translation().z());
 
-    tf::Quaternion rotation;
+    tf2::Quaternion rotation;
     Eigen::Quaterniond quat;
     quat = transf.rotation();
     rotation.setX(quat.x());
@@ -71,7 +77,7 @@ tf::Transform eigenTransf2TF(const T& transf)
 ///Conversion Function
 g2o::SE3Quat  eigen2G2O(  const Eigen::Matrix4d& eigen_mat);
 ///Conversion Function
-g2o::SE3Quat  tf2G2O(     const tf::Transform t);
+g2o::SE3Quat  tf2G2O(     const tf2::Transform t);
 
 /// get euler angles and translation from 4x4 homogenous
 void mat2components(const Eigen::Matrix4f& t, double& roll, double& pitch, double& yaw, double& dist);
@@ -82,24 +88,24 @@ void mat2dist(const Eigen::Matrix4f& t, double &dist);
 
 
 ///Creates a pointcloud from rgb8 or mono8 coded images + float depth
-pointcloud_type* createXYZRGBPointCloud (const sensor_msgs::ImageConstPtr& depth_msg, const sensor_msgs::ImageConstPtr& rgb_msg, const sensor_msgs::CameraInfoConstPtr& cam_info); 
-pointcloud_type* createXYZRGBPointCloud (const cv::Mat& depth_msg, const cv::Mat& rgb_msg, const sensor_msgs::CameraInfoConstPtr& cam_info); 
+pointcloud_type* createXYZRGBPointCloud (const sensor_msgs::msg::Image::ConstSharedPtr& depth_msg, const sensor_msgs::msg::Image::ConstSharedPtr& rgb_msg, const sensor_msgs::msg::CameraInfo::ConstSharedPtr& cam_info);
+pointcloud_type* createXYZRGBPointCloud (const cv::Mat& depth_msg, const cv::Mat& rgb_msg, const sensor_msgs::msg::CameraInfo::ConstSharedPtr& cam_info);
 
 #ifndef HEMACLOUDS
 ///Helper function to aggregate pointclouds in a single coordinate frame. idx is only for compatibilty to the
 ///Alternative function below
 void transformAndAppendPointCloud (const pointcloud_type &cloud_in, pointcloud_type &cloud_to_append_to,
-                                   const tf::Transform transformation, float Max_Depth, int idx=0);
+                                   const tf2::Transform transformation, float Max_Depth, int idx=0);
 
 #else
 ///Same as other but different output cloud type
-void transformAndAppendPointCloud (const pointcloud_type &cloud_in, 
+void transformAndAppendPointCloud (const pointcloud_type &cloud_in,
                                    pcl::PointCloud<hema::PointXYZRGBCamSL> &cloud_to_append_to,
-                                   const tf::Transform transformation, float max_Depth, int idx);
+                                   const tf2::Transform transformation, float max_Depth, int idx);
 #endif
 
-//geometry_msgs::Point pointInWorldFrame(const Eigen::Vector4f& point3d, g2o::SE3Quat transf);
-geometry_msgs::Point pointInWorldFrame(const Eigen::Vector4f& point3d, const g2o::VertexSE3::EstimateType& transf);
+//geometry_msgs::msg::Point pointInWorldFrame(const Eigen::Vector4f& point3d, g2o::SE3Quat transf);
+geometry_msgs::msg::Point pointInWorldFrame(const Eigen::Vector4f& point3d, const g2o::VertexSE3::EstimateType& transf);
 // true if translation > 10cm or largest euler-angle>5 deg
 // used to decide if the camera has moved far enough to generate a new nodes
 //bool isBigTrafo(const Eigen::Matrix4f& t);
@@ -124,7 +130,7 @@ std::string openCVCode2String(unsigned int code);
 void printMatrixInfo(const cv::Mat& image, std::string name = std::string(""));
 
 //!Return true if frames should be dropped because they are asynchronous
-bool asyncFrameDrop(ros::Time depth, ros::Time rgb);
+bool asyncFrameDrop(rclcpp::Time depth, rclcpp::Time rgb);
 
 double errorFunction(const Eigen::Vector4f& x1, const double x1_depth_cov, 
                       const Eigen::Vector4f& x2, const double x2_depth_cov, 
@@ -139,8 +145,8 @@ float getMinDepthInNeighborhood(const cv::Mat& depth, cv::Point2f center, float 
 void observationLikelihood(const Eigen::Matrix4f& proposed_transformation,//new to old
                              pointcloud_type::Ptr new_pc,
                              pointcloud_type::Ptr old_pc,
-                             const sensor_msgs::CameraInfo& old_cam_info,
-                             double& likelihood, 
+                             const sensor_msgs::msg::CameraInfo& old_cam_info,
+                             double& likelihood,
                              double& confidence,
                              unsigned int& inliers,
                              unsigned int& outliers,

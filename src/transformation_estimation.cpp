@@ -40,15 +40,11 @@ void optimizerSetup(g2o::SparseOptimizer& optimizer){
   optimizer.setVerbose(false);
 
   // variable-size block solver
-  g2o::BlockSolverX::LinearSolverType * linearSolver
-      = new g2o::LinearSolverCholmod<g2o ::BlockSolverX::PoseMatrixType>();
+  auto linearSolver = std::make_unique<g2o::LinearSolverCholmod<g2o::BlockSolverX::PoseMatrixType>>();
 
+  auto solver_ptr = std::make_unique<g2o::BlockSolverX>(std::move(linearSolver));
 
-  g2o::BlockSolverX * solver_ptr
-      = new g2o::BlockSolverX(linearSolver);
-
-  g2o::OptimizationAlgorithmGaussNewton* solver = new g2o::OptimizationAlgorithmGaussNewton(solver_ptr);
-  optimizer.setAlgorithm(solver);
+  optimizer.setAlgorithm(new g2o::OptimizationAlgorithmGaussNewton(std::move(solver_ptr)));
   //optimizer.setSolver(solver_ptr);
 
   g2o::ParameterCamera* cameraParams = new g2o::ParameterCamera();
@@ -100,7 +96,7 @@ feature_edge_type* edgeToFeature(const Node* node,
    if(!isnan(depth))
    {
      Eigen::Vector3d pix_d(kp.pt.x,kp.pt.y,depth);
-     //ROS_INFO_STREAM("Edge from camera to position "<< pix_d.transpose());
+     //RCLCPP_INFO_STREAM(rclcpp::get_logger("rgbdslam"), "Edge from camera to position "<< pix_d.transpose());
      edge->setMeasurement(pix_d);
      Eigen::Matrix3d info_mat = point_information_matrix(depth);
      edge->setInformation(info_mat);
@@ -109,7 +105,7 @@ feature_edge_type* edgeToFeature(const Node* node,
    } 
    else {//FIXME instead of using an arbitrary depth value and high uncertainty, use the correct vertex type (on the other hand Rainer suggested this proceeding too)
      Eigen::Vector3d pix_d(kp.pt.x,kp.pt.y,10.0);
-     //ROS_INFO_STREAM("Edge from camera to position "<< pix_d.transpose());
+     //RCLCPP_INFO_STREAM(rclcpp::get_logger("rgbdslam"), "Edge from camera to position "<< pix_d.transpose());
      edge->setMeasurement(pix_d);
      Eigen::Matrix3d info_mat = point_information_matrix(10);//as uncertain as if it was ...meter away
      edge->setInformation(info_mat);
@@ -141,7 +137,7 @@ void getTransformFromMatchesG2O(const Node* earlier_node,
   //std::vector<feature_vertex_type*> feature_vertices;
   int v_id = optimizer->vertices().size(); //0 and 1 are taken by sensor vertices
   //For each match, create a vertex and connect it to the sensor vertices with the measured position
-  BOOST_FOREACH(const cv::DMatch& m, matches)
+  for(const cv::DMatch& m : matches)
   {
     feature_vertex_type* v = new feature_vertex_type();//TODO: Speicherleck?
     v->setId(v_id++);
@@ -159,7 +155,7 @@ void getTransformFromMatchesG2O(const Node* earlier_node,
   }
   optimizer->initializeOptimization();
 
-  ROS_INFO("Optimizer Size: %zu", optimizer->vertices().size());
+  RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Optimizer Size: %zu", optimizer->vertices().size());
   optimizer->optimize(iterations);
   optimizer->computeActiveErrors();
 

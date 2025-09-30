@@ -174,11 +174,11 @@ void ParameterServer::defaultConfig() {
 
 
 ParameterServer::ParameterServer() {
-  pre = ros::this_node::getName();
-  pre += "/config/";
+  pre = "";  // Will be set when node is provided
+  node_ = nullptr;
 
   defaultConfig();
-  getValues();
+  // getValues() will be called after node is set
 }
 
 ParameterServer* ParameterServer::instance() {
@@ -186,6 +186,13 @@ ParameterServer* ParameterServer::instance() {
     _instance = new ParameterServer();
   }
   return _instance;
+}
+
+void ParameterServer::setNodeHandle(rclcpp::Node::SharedPtr node) {
+  node_ = node;
+  pre = node->get_name();
+  pre += "/config/";
+  getValues();
 }
 
 void ParameterServer::addOption(std::string name, boost::any value, std::string description){
@@ -205,19 +212,19 @@ void ParameterServer::getValues() {
     if (itr->second.type() == typeid(std::string)) {
       config[name] = getFromParameterServer<std::string> (pre + name,
           boost::any_cast<std::string>(itr->second));
-      ROS_DEBUG_STREAM("Value for " << name << ":             " << boost::any_cast<std::string>(itr->second));
+      if (node_) RCLCPP_DEBUG(node_->get_logger(), "Value for %s: %s", name.c_str(), boost::any_cast<std::string>(itr->second).c_str());
     } else if (itr->second.type() == typeid(int)) {
       config[name] = getFromParameterServer<int> (pre + name,
           boost::any_cast<int>(itr->second));
-      ROS_DEBUG_STREAM("Value for " << name << ":             " << boost::any_cast<int>(itr->second));
+      if (node_) RCLCPP_DEBUG(node_->get_logger(), "Value for %s: %d", name.c_str(), boost::any_cast<int>(itr->second));
     } else if (itr->second.type() == typeid(double)) {
       config[name] = getFromParameterServer<double> (pre + name,
           boost::any_cast<double>(itr->second));
-      ROS_DEBUG_STREAM("Value for " << name << ":             " << boost::any_cast<double>(itr->second));
+      if (node_) RCLCPP_DEBUG(node_->get_logger(), "Value for %s: %f", name.c_str(), boost::any_cast<double>(itr->second));
     } else if (itr->second.type() == typeid(bool)) {
       config[name] = getFromParameterServer<bool> (pre + name,
           boost::any_cast<bool>(itr->second));
-      ROS_DEBUG_STREAM("Value for " << name << ":             " << boost::any_cast<bool>(itr->second));
+      if (node_) RCLCPP_DEBUG(node_->get_logger(), "Value for %s: %s", name.c_str(), boost::any_cast<bool>(itr->second) ? "true" : "false");
     }
   }
   checkValues();
@@ -227,16 +234,16 @@ void ParameterServer::checkValues() {
     if (get<std::string>("matcher_type").compare("SIFTGPU") == 0
             && get<bool>("concurrent_node_construction") == true) {
         config["concurrent_node_construction"] = static_cast<bool>(false);
-        ROS_WARN("Cannot use concurrent node construction with SiftGPU matcher! 'concurrent_node_construction' was set to false. Everything should work fine, but the CPU-threading won't happen (because you are using the GPU instead).");
+        if (node_) RCLCPP_WARN(node_->get_logger(), "Cannot use concurrent node construction with SiftGPU matcher! 'concurrent_node_construction' was set to false. Everything should work fine, but the CPU-threading won't happen (because you are using the GPU instead).");
     }
 
     if (get<double>("voxelfilter_size") > 0 && get<double>("observability_threshold") > 0) {
-        ROS_ERROR("You cannot use the voxelfilter (param: voxelfilter_size) in combination with the environment measurement model (param: observability_threshold)");
+        if (node_) RCLCPP_ERROR(node_->get_logger(), "You cannot use the voxelfilter (param: voxelfilter_size) in combination with the environment measurement model (param: observability_threshold)");
     }
     if (get<std::string>("matcher_type").compare("SIFTGPU") == 0
             && get<bool>("concurrent_edge_construction") == true) {
         config["concurrent_edge_construction"] = static_cast<bool>(false);
-        ROS_WARN("Cannot use concurrent edge construction with SiftGPU matcher! 'concurrent_edge_construction' was set to false. Everything should work fine, but the CPU-threading won't happen (because you are using the GPU instead).");
+        if (node_) RCLCPP_WARN(node_->get_logger(), "Cannot use concurrent edge construction with SiftGPU matcher! 'concurrent_edge_construction' was set to false. Everything should work fine, but the CPU-threading won't happen (because you are using the GPU instead).");
     }
     if (get<double>("max_translation_meter") <= 0){
       double dInf = std::numeric_limits<double>::infinity();

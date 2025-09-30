@@ -15,7 +15,7 @@ Eigen::Matrix4f getTransformFromMatches(const Node* newer_node,
   std::vector<Eigen::Vector3f> t, f;
   float weight = 1.0;
 
-  BOOST_FOREACH(const cv::DMatch& m, matches)
+  for(const cv::DMatch& m : matches)
   {
     Eigen::Vector3f from = newer_node->feature_locations_3d_[m.queryIdx].head<3>();
     Eigen::Vector3f to = earlier_node->feature_locations_3d_[m.trainIdx].head<3>();

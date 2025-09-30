@@ -91,7 +91,7 @@ void DetectorAdjuster::detect(InputArray image, std::vector<KeyPoint>& keypoints
     }
     else if(detector_name_ == "ORB"){
       //Default params except last
-      detector = ORB::create(10000, 1.2, 8, 15, 0, 2, 0, 31, static_cast<int>(thresh_));
+      detector = ORB::create(10000, 1.2, 8, 15, 0, 2, cv::ORB::HARRIS_SCORE, 31, static_cast<int>(thresh_));
       //detector->set("fastThreshold", static_cast<int>(thresh_));//Not threadsafe (parallelized grid)
     }
 #ifdef CV_NONFREE
@@ -108,7 +108,7 @@ void DetectorAdjuster::detect(InputArray image, std::vector<KeyPoint>& keypoints
         std::cerr << "OpenCV non-free functionality (" << detector_name_ << ") not built in.";
         std::cerr << "To enable non-free functionality build with CV_NONFREE set.";
         std::cerr << "Using ORB.";
-        detector = ORB::create(10000, 1.2, 8, 15, 0, 2, 0, 31, static_cast<int>(thresh_));
+        detector = ORB::create(10000, 1.2, 8, 15, 0, 2, cv::ORB::HARRIS_SCORE, 31, static_cast<int>(thresh_));
         //detector = new AorbFeatureDetector(10000, 1.2, 8, 15, 0, 2, 0, 31, static_cast<int>(thresh_));
     }
 #endif
@@ -116,7 +116,7 @@ void DetectorAdjuster::detect(InputArray image, std::vector<KeyPoint>& keypoints
       detector = FastFeatureDetector::create(thresh_);
       std::cerr << "Unknown Descriptor '"<< detector_name_ << "', using default\n";
     }
-    //ROS_INFO("Calling Detect with threshold %f", thresh_);
+    //RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Calling Detect with threshold %f", thresh_);
     //std::cout << "Performing detection with " << detector_name_ << ". Threshold: " << thresh_ << std::endl;
     detector->detect(image, keypoints, mask);
 }
@@ -196,7 +196,7 @@ void VideoDynamicAdaptedFeatureDetector::detect(InputArray _image, std::vector<K
 
         //the adjuster takes care of calling the detector with updated parameters
         adjuster_->detect(_image, keypoints,_mask);
-        //ROS_INFO("Detected %zu keypoints", keypoints.size());
+        //RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Detected %zu keypoints", keypoints.size());
         int found_keypoints = static_cast<int>(keypoints.size());
         if(found_keypoints < min_features_ )
         {

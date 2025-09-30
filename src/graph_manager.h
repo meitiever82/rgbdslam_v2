@@ -25,8 +25,10 @@
 #ifndef GRAPH_MANAGER_H_
 #define GRAPH_MANAGER_H_
 
-#include <ros/ros.h>
-#include <tf/transform_broadcaster.h>
+#include <rclcpp/rclcpp.hpp>
+#include <tf2_ros/transform_broadcaster.h>
+#include <geometry_msgs/msg/transform_stamped.hpp>
+#include <visualization_msgs/msg/marker.hpp>
 #include "node.h"
 #include "ColorOctomapServer.h"
 #include <Eigen/Core>
@@ -64,8 +66,9 @@
 #include "g2o/core/hyper_dijkstra.h"
 #include "g2o/core/robust_kernel_impl.h"
 
-namespace tf {
+namespace tf2_ros {
 class TransformListener;
+class Buffer;
 }
 
 //typedef g2o::HyperGraph::VertexSet::iterator Vset_it;
@@ -150,7 +153,7 @@ class GraphManager : public QObject {
       void occupancyFilterClouds();
 
     public:
-      GraphManager();
+      GraphManager(rclcpp::Node::SharedPtr node);
       ~GraphManager();
 
     //! Add new node to the graph.
@@ -162,7 +165,7 @@ class GraphManager : public QObject {
 
     //! Check if all nodes include the odometry. If not, add a new edge.
     /// \callergraph
-    void addOdometry(ros::Time timestamp, tf::TransformListener* listener);
+    void addOdometry(rclcpp::Time timestamp, std::shared_ptr<tf2_ros::Buffer> tf_buffer);
     //! Try to compute transformations to previous nodes
     /// getPotentialEdgeTargetsWithDijkstra is used to select
     /// previous nodes to match against, then the comparison
@@ -229,7 +232,7 @@ protected:
     MatchingResult curr_best_result_; 
 
     ///Compute the tranformation between (sensor) Base and Fixed (Map) frame
-    tf::StampedTransform computeFixedToBaseTransform(Node* node, bool invert);
+    geometry_msgs::msg::TransformStamped computeFixedToBaseTransform(Node* node, bool invert);
     /// Suggest nodes for comparison. Suggests <sequential_targets> direct predecessors in the time sequence
     /// <geodesic_targets> nodes from the graph-neighborhood and <sample_targets> randomly chosen from the keyframes
     /// Using the graph neighborhood, has the advantage that once a loop closure is found by sampling, the edge 
@@ -280,15 +283,15 @@ protected:
     void deleteCameraFrame(int id);
 
     ///Broadcast given transform
-    void broadcastTransform(const tf::StampedTransform& computed_motion);
+    void broadcastTransform(const geometry_msgs::msg::TransformStamped& computed_motion);
 
     ///Broadcast cached transform
-    void broadcastLatestTransform(const ros::TimerEvent& event) const;
+    void broadcastLatestTransform() const;
 
-    ///Compute the transform between the fixed frame (usually the initial position of the cam) 
+    ///Compute the transform between the fixed frame (usually the initial position of the cam)
     /// and the node from the motion (given in sensor frame)
-    tf::StampedTransform stampedTransformInWorldFrame(const Node* node, 
-                                                      const tf::Transform& computed_motion) const;
+    geometry_msgs::msg::TransformStamped stampedTransformInWorldFrame(const Node* node,
+                                                      const geometry_msgs::msg::Transform& computed_motion) const;
 
     ///Add a keyframe to the list (and log keyframes)
     void addKeyframe(int id);
@@ -318,19 +321,20 @@ protected:
     
     g2o::SparseOptimizer* optimizer_;
 
-    ros::Publisher marker_pub_; 
-    ros::Publisher ransac_marker_pub_;
-    ros::Publisher whole_cloud_pub_;
-    ros::Publisher batch_cloud_pub_;
-    ros::Publisher online_cloud_pub_;
-    
+    rclcpp::Node::SharedPtr node_;
+    rclcpp::Publisher<visualization_msgs::msg::Marker>::SharedPtr marker_pub_;
+    rclcpp::Publisher<visualization_msgs::msg::Marker>::SharedPtr ransac_marker_pub_;
+    rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr whole_cloud_pub_;
+    rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr batch_cloud_pub_;
+    rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr online_cloud_pub_;
+
     //!Used to start the broadcasting of the pose estimate regularly
-    ros::Timer timer_;
+    rclcpp::TimerBase::SharedPtr timer_;
     //!Used to broadcast the pose estimate
-    mutable tf::TransformBroadcaster br_;
-    tf::Transform computed_motion_; ///<transformation of the last frame to the first frame (assuming the first one is fixed)
-    tf::Transform  init_base_pose_;
-    tf::StampedTransform latest_transform_cache_;//base_frame -> optical_frame 
+    mutable std::shared_ptr<tf2_ros::TransformBroadcaster> br_;
+    geometry_msgs::msg::Transform computed_motion_; ///<transformation of the last frame to the first frame (assuming the first one is fixed)
+    geometry_msgs::msg::Transform init_base_pose_;
+    geometry_msgs::msg::TransformStamped latest_transform_cache_;//base_frame -> optical_frame 
 
     //!Map from node id to node. Assumption is, that ids start at 0 and are consecutive
     typedef std::pair<int, Node*> GraphNodeType;
@@ -391,7 +395,7 @@ protected:
 };
 
 ///Send node's pointcloud with given publisher and timestamp
-void publishCloud(Node* node, ros::Time timestamp, ros::Publisher pub);
+void publishCloud(Node* node, rclcpp::Time timestamp, rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pub);
 
 
 #endif /* GRAPH_MANAGER_H_ */

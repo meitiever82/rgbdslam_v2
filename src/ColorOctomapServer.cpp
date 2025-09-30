@@ -11,7 +11,7 @@
 
 #include "ColorOctomapServer.h"
 #include "scoped_timer.h"
-#include <pcl_ros/transforms.h>
+
 #include <pcl_ros/impl/transforms.hpp>
 #include <GL/gl.h>
 
@@ -42,17 +42,17 @@ bool ColorOctomapServer::save(const char* filename) const
   if (outfile.is_open()){
     //m_octoMap.writeConst(outfile); 
     if (ParameterServer::instance()->get<bool>("concurrent_io")) {
-      ROS_INFO("Waiting for rendering thread to finish");
+      RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Waiting for rendering thread to finish");
       rendering.waitForFinished();
     }
-    ROS_INFO("Writing octomap to %s", filename);
+    RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Writing octomap to %s", filename);
     m_octoMap.write(outfile); 
     outfile.close();
-    ROS_INFO("color tree written %s", filename);
+    RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "color tree written %s", filename);
     return true;
   }
   else {
-    ROS_INFO("could not open  %s for writing", filename);
+    RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "could not open  %s for writing", filename);
     return false;
   }
 }
@@ -65,12 +65,14 @@ void ColorOctomapServer::insertCloudCallback(const pointcloud_type::ConstPtr clo
   //Conversions
   Eigen::Quaternionf q = cloud->sensor_orientation_;
   Eigen::Vector4f t = cloud->sensor_origin_;
-  tf::Transform trans(tf::Quaternion(q.x(), q.y(), q.z(), q.w()), tf::Vector3(t[0], t[1], t[2]));
+  Eigen::Affine3f transform = Eigen::Affine3f::Identity();
+  transform.translation() << t[0], t[1], t[2];
+  transform.rotate(q);
   octomap::point3d origin(t[0], t[1], t[2]);
   pointcloud_type::Ptr pcl_cloud(new pointcloud_type);
 
   //Work
-  pcl_ros::transformPointCloud(*cloud, *pcl_cloud, trans);
+  pcl::transformPointCloud(*cloud, *pcl_cloud, transform);
 
   //Conversions
   boost::shared_ptr<octomap::Pointcloud> octomapCloud(new octomap::Pointcloud());
@@ -94,19 +96,19 @@ void ColorOctomapServer::insertCloudCallbackCommon(boost::shared_ptr<octomap::Po
                                                    pointcloud_type::ConstPtr color_cloud,
                                                    const octomap::point3d& origin, double max_range) {
   if(m_octoMap.getResolution() != ParameterServer::instance()->get<double>("octomap_resolution")){
-    ROS_WARN("OctoMap resolution changed from %f to %f. Resetting Octomap", 
+    RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "OctoMap resolution changed from %f to %f. Resetting Octomap", 
              m_octoMap.getResolution(), ParameterServer::instance()->get<double>("octomap_resolution"));
     this->reset();
   }
   //geometry_msgs::Point origin;
   //tf::pointTFToMsg(trans.getOrigin(), origin);
 
-  ROS_DEBUG("inserting data");
+  RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "inserting data");
   m_octoMap.insertPointCloud(*octomapCloud, origin, max_range, true); 
   // integrate color measurements
   unsigned char* colors = new unsigned char[3];
 
-  ROS_DEBUG("inserting color measurements");
+  RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "inserting color measurements");
   pointcloud_type::const_iterator it;
   for (it = color_cloud->begin(); it != color_cloud->end(); ++it) {
     // Check if the point is invalid
@@ -124,7 +126,7 @@ void ColorOctomapServer::insertCloudCallbackCommon(boost::shared_ptr<octomap::Po
   }
 
   // updates inner node colors, too
-  ROS_DEBUG("updating inner nodes");
+  RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "updating inner nodes");
   m_octoMap.updateInnerOccupancy();
 }
 

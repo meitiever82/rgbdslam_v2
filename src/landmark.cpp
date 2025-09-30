@@ -46,7 +46,7 @@ MatchingResult removeStrangeMatches(const MatchingResult& match_result){
   cleaned.inlier_matches.push_back(m);
  }
 
- ROS_INFO("Cleaning: removed %zu matches from %zu", match_result.inlier_matches.size()-good_inlier.size(), match_result.inlier_matches.size() );
+ RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Cleaning: removed %zu matches from %zu", match_result.inlier_matches.size()-good_inlier.size(), match_result.inlier_matches.size() );
 
  return cleaned;
 
@@ -85,11 +85,11 @@ void GraphManager::printLandmarkStatistic(){
 
  for (uint i=0; i<lm_cnt; ++i){
   Landmark *lm = &landmarks[i];
-  // ROS_INFO("Landmark %i has %zu obs", lm->id, lm->observations.size());
+  // RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Landmark %i has %zu obs", lm->id, lm->observations.size());
   mean_obs_cnt += (lm->observations.size()*1.0/lm_cnt);
  }
 
- ROS_WARN("%i Landmarks with mean of %.2f observations", lm_cnt, mean_obs_cnt);
+ RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "%i Landmarks with mean of %.2f observations", lm_cnt, mean_obs_cnt);
 }
 
 
@@ -131,10 +131,10 @@ void GraphManager::updateLandmarkInGraph(Landmark* lm){
    int kpt = it->second;
 
 
-   // ROS_INFO("adding kpt %i in image %i", kpt, node_id);
+   // RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "adding kpt %i in image %i", kpt, node_id);
 
    if (graph_.find(node_id) == graph_.end()){
-    ROS_INFO("Trying to create projection to node %i which is not in the graph!", node_id);
+    RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Trying to create projection to node %i which is not in the graph!", node_id);
     continue;
    }
 
@@ -183,15 +183,15 @@ void GraphManager::updateLandmarkInGraph(Landmark* lm){
 }
 
 void GraphManager::updateProjectionEdges(){
- //ROS_INFO("Adding all edges to the graph!");
+ //RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Adding all edges to the graph!");
 
  for (uint i=0; i<landmarks.size(); ++i){
   Landmark *lm = &landmarks[i];
   updateLandmarkInGraph(lm);
-  // ROS_INFO("LM %i has %zu edges", lm->id,lm->proj_edges.size());
+  // RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "LM %i has %zu edges", lm->id,lm->proj_edges.size());
  }
 
- ROS_WARN("Updated all Landmarks!");
+ RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Updated all Landmarks!");
 
 // optimizer_->save("before.g2o");
 //
@@ -209,7 +209,7 @@ void GraphManager::updateProjectionEdges(){
 
 void GraphManager::updateLandmarks(const MatchingResult& match_result, Node* old_node, Node* new_node){
 
-// ROS_ERROR("processing landmarks for nodes %i and %i (ids: %i %i) (%i inlier)", match_result.edge.id1, match_result.edge.id2, old_node->id_, new_node->id_,match_result.inlier_matches.size());
+// RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "processing landmarks for nodes %i and %i (ids: %i %i) (%i inlier)", match_result.edge.id1, match_result.edge.id2, old_node->id_, new_node->id_,match_result.inlier_matches.size());
 
  assert(old_node && new_node);
  assert(int(old_node->id_) == match_result.edge.id1);
@@ -220,14 +220,14 @@ void GraphManager::updateLandmarks(const MatchingResult& match_result, Node* old
  for (uint i=0; i<cleaned.inlier_matches.size(); ++i)
  {
   cv::DMatch m = cleaned.inlier_matches[i];
-  // ROS_INFO("Kpt %i in img %i matches with kpt %i in img %i", m.queryIdx,new_node->id_, m.trainIdx,  old_node->id_);
+  // RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Kpt %i in img %i matches with kpt %i in img %i", m.queryIdx,new_node->id_, m.trainIdx,  old_node->id_);
   std::map<int, int>::iterator it_old, it_new;
 
   int lm_id_old = -1;
   int lm_id_new = -1;
 
-  //  ROS_INFO("Node %i has %zu obs", old_node->id_, old_node->kpt_to_landmark.size());
-  //  ROS_INFO("Node %i has %zu obs", new_node->id_, new_node->kpt_to_landmark.size());
+  //  RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Node %i has %zu obs", old_node->id_, old_node->kpt_to_landmark.size());
+  //  RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Node %i has %zu obs", new_node->id_, new_node->kpt_to_landmark.size());
 
   // check if one or both keypoints already belong to a landmark
   it_old = old_node->kpt_to_landmark.find(m.trainIdx);
@@ -239,7 +239,7 @@ void GraphManager::updateLandmarks(const MatchingResult& match_result, Node* old
     lm_id_new = it_new->second;
 
 
-//   ROS_INFO("t: %i q: %i, old_id %i, new_id %i", m.trainIdx, m.queryIdx,  lm_id_old, lm_id_new);
+//   RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "t: %i q: %i, old_id %i, new_id %i", m.trainIdx, m.queryIdx,  lm_id_old, lm_id_new);
 
   // no point belongs to a landmark, create new
   if (lm_id_old == -1 && lm_id_new == -1){
@@ -251,22 +251,22 @@ void GraphManager::updateLandmarks(const MatchingResult& match_result, Node* old
    Landmark lm;
    lm.id = next_landmark_id++;
 
-//    ROS_INFO("Creating landmark %i",lm.id);
+//    RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Creating landmark %i",lm.id);
 
 
 
    lm.observations[old_node->id_] = m.trainIdx;
    lm.observations[new_node->id_] = m.queryIdx;
 
-   //   ROS_INFO("old, new %i %i", it_old->second, it);
+   //   RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "old, new %i %i", it_old->second, it);
 
    assert(lm.observations.size() == 2);
 
-   // ROS_INFO("node %i: kpt %i points to landmark %i", old_node->id_, m.queryIdx, lm.id);
+   // RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "node %i: kpt %i points to landmark %i", old_node->id_, m.queryIdx, lm.id);
    old_node->kpt_to_landmark[m.trainIdx] = lm.id;
    new_node->kpt_to_landmark[m.queryIdx] = lm.id;
 
-//   ROS_INFO("old: assingning feature %i to lm %i", )
+//   RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "old: assingning feature %i to lm %i", )
 
 //   old_node->visible_landmarks.insert(lm.id);
 //   new_node->visible_landmarks.insert(lm.id);
@@ -340,7 +340,7 @@ void GraphManager::updateLandmarks(const MatchingResult& match_result, Node* old
 // merge lm_2 into lm_1
 void GraphManager::mergeLandmarks( Landmark *lm_1, Landmark *lm_del){
 
- ROS_INFO("Merging lm %i (%zu pts) into lm %i (%zu pts)", lm_1->id, lm_1->observations.size(),lm_del->id, lm_del->observations.size());
+ RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Merging lm %i (%zu pts) into lm %i (%zu pts)", lm_1->id, lm_1->observations.size(),lm_del->id, lm_del->observations.size());
 
  int new_lm_id = lm_1->id;
 

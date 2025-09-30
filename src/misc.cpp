@@ -13,8 +13,9 @@
  * You should have received a copy of the GNU General Public License
  * along with RGBDSLAM.  If not, see <http://www.gnu.org/licenses/>.
  */
-#include <ros/ros.h>
-#include <tf/transform_datatypes.h>
+#include <rclcpp/rclcpp.hpp>
+#include <tf2/LinearMath/Transform.h>
+#include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 #include <Eigen/Core>
 #include <QString>
 #include <QMatrix4x4>
@@ -22,16 +23,32 @@
 #include <limits>
 #include <algorithm>
 #include "parameter_server.h"
-#include <cv.h>
+#include <opencv2/core.hpp>
 #include "scoped_timer.h"
 #include "header.h"
 
 #include "g2o/types/slam3d/se3quat.h"
+
+// Helper function to convert tf2::Transform to Eigen::Matrix4f
+inline void tf2TransformToEigen(const tf2::Transform& transform, Eigen::Matrix4f& matrix) {
+    const tf2::Vector3& origin = transform.getOrigin();
+    const tf2::Quaternion& rotation = transform.getRotation();
+
+    Eigen::Quaternionf quat(rotation.w(), rotation.x(), rotation.y(), rotation.z());
+    Eigen::Matrix3f rot_matrix = quat.toRotationMatrix();
+
+    matrix = Eigen::Matrix4f::Identity();
+    matrix.block<3,3>(0,0) = rot_matrix;
+    matrix(0,3) = origin.x();
+    matrix(1,3) = origin.y();
+    matrix(2,3) = origin.z();
+}
 #include "g2o/types/slam3d/vertex_se3.h"
 
-#include <pcl_ros/transforms.h>
+#include <tf2_eigen/tf2_eigen.hpp>
 #include "pcl/common/io.h"
 #include "pcl/common/distances.h"
+#include <pcl/common/transforms.h>
 
 #if CV_MAJOR_VERSION > 2 || CV_MINOR_VERSION >= 4
 #include "opencv2/core/core.hpp"
@@ -49,19 +66,19 @@
 #include <numeric>
 
 #include "feature_adjuster.h"
-#include <sensor_msgs/Image.h>
-#include <sensor_msgs/CameraInfo.h>
+#include <sensor_msgs/msg/image.hpp>
+#include <sensor_msgs/msg/camera_info.hpp>
 
 
-static void getCameraIntrinsics(float& fx, float& fy, float& cx, float& cy, const sensor_msgs::CameraInfo& cam_info) 
+static void getCameraIntrinsics(float& fx, float& fy, float& cx, float& cy, const sensor_msgs::msg::CameraInfo& cam_info)
 {
   ParameterServer* ps = ParameterServer::instance();
-  fx = ps->get<double>("depth_camera_fx") != 0 ? ps->get<double>("depth_camera_fx") : cam_info.K[0];
-  fy = ps->get<double>("depth_camera_fy") != 0 ? ps->get<double>("depth_camera_fy") : cam_info.K[4];
-  cx = ps->get<double>("depth_camera_cx") != 0 ? ps->get<double>("depth_camera_cx") : cam_info.K[2];
-  cy = ps->get<double>("depth_camera_cy") != 0 ? ps->get<double>("depth_camera_cy") : cam_info.K[5];
+  fx = ps->get<double>("depth_camera_fx") != 0 ? ps->get<double>("depth_camera_fx") : cam_info.k[0];
+  fy = ps->get<double>("depth_camera_fy") != 0 ? ps->get<double>("depth_camera_fy") : cam_info.k[4];
+  cx = ps->get<double>("depth_camera_cx") != 0 ? ps->get<double>("depth_camera_cx") : cam_info.k[2];
+  cy = ps->get<double>("depth_camera_cy") != 0 ? ps->get<double>("depth_camera_cy") : cam_info.k[5];
 }
-static void getCameraIntrinsicsInverseFocalLength(float& fxinv, float& fyinv, float& cx, float& cy, const sensor_msgs::CameraInfo& cam_info) 
+static void getCameraIntrinsicsInverseFocalLength(float& fxinv, float& fyinv, float& cx, float& cy, const sensor_msgs::msg::CameraInfo& cam_info) 
 {
   getCameraIntrinsics(fxinv, fyinv, cx, cy, cam_info);
   fxinv = 1./ fxinv;
@@ -70,24 +87,24 @@ static void getCameraIntrinsicsInverseFocalLength(float& fxinv, float& fyinv, fl
 
 
 void printQMatrix4x4(const char* name, const QMatrix4x4& m){
-    ROS_DEBUG("QMatrix %s:", name);
-    ROS_DEBUG("%f\t%f\t%f\t%f", m(0,0), m(0,1), m(0,2), m(0,3));
-    ROS_DEBUG("%f\t%f\t%f\t%f", m(1,0), m(1,1), m(1,2), m(1,3));
-    ROS_DEBUG("%f\t%f\t%f\t%f", m(2,0), m(2,1), m(2,2), m(2,3));
-    ROS_DEBUG("%f\t%f\t%f\t%f", m(3,0), m(3,1), m(3,2), m(3,3));
+    RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "QMatrix %s:", name);
+    RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "%f\t%f\t%f\t%f", m(0,0), m(0,1), m(0,2), m(0,3));
+    RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "%f\t%f\t%f\t%f", m(1,0), m(1,1), m(1,2), m(1,3));
+    RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "%f\t%f\t%f\t%f", m(2,0), m(2,1), m(2,2), m(2,3));
+    RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "%f\t%f\t%f\t%f", m(3,0), m(3,1), m(3,2), m(3,3));
 }
 
-void printTransform(const char* name, const tf::StampedTransform t) {
-    ROS_INFO_STREAM(name << ": Translation " << t.getOrigin().x() << " " << t.getOrigin().y() << " " << t.getOrigin().z());
-    ROS_INFO_STREAM(name << ": Rotation " << t.getRotation().getX() << " " << t.getRotation().getY() << " " << t.getRotation().getZ() << " " << t.getRotation().getW());
-    ROS_INFO_STREAM(name << ": From " << t.frame_id_ << " to " << t.child_frame_id_ << " at " << t.stamp_.sec << ":" << std::setfill('0') << std::setw(9) << t.stamp_.nsec);
+void printTransform(const char* name, const geometry_msgs::msg::TransformStamped t) {
+    RCLCPP_INFO_STREAM(rclcpp::get_logger("rgbdslam"), name << ": Translation " << t.transform.translation.x << " " << t.transform.translation.y << " " << t.transform.translation.z);
+    RCLCPP_INFO_STREAM(rclcpp::get_logger("rgbdslam"), name << ": Rotation " << t.transform.rotation.x << " " << t.transform.rotation.y << " " << t.transform.rotation.z << " " << t.transform.rotation.w);
+    RCLCPP_INFO_STREAM(rclcpp::get_logger("rgbdslam"), name << ": From " << t.header.frame_id << " to " << t.child_frame_id << " at " << t.header.stamp.sec << ":" << std::setfill('0') << std::setw(9) << t.header.stamp.nanosec);
 }
-void printTransform(const char* name, const tf::Transform t) {
-    ROS_INFO_STREAM(name << ": Translation " << t.getOrigin().x() << " " << t.getOrigin().y() << " " << t.getOrigin().z());
-    ROS_INFO_STREAM(name << ": Rotation " << t.getRotation().getX() << " " << t.getRotation().getY() << " " << t.getRotation().getZ() << " " << t.getRotation().getW());
+void printTransform(const char* name, const tf2::Transform t) {
+    RCLCPP_INFO_STREAM(rclcpp::get_logger("rgbdslam"), name << ": Translation " << t.getOrigin().x() << " " << t.getOrigin().y() << " " << t.getOrigin().z());
+    RCLCPP_INFO_STREAM(rclcpp::get_logger("rgbdslam"), name << ": Rotation " << t.getRotation().getX() << " " << t.getRotation().getY() << " " << t.getRotation().getZ() << " " << t.getRotation().getW());
 }
 
-void logTransform(QTextStream& out, const tf::Transform& t, double timestamp, const char* label) {
+void logTransform(QTextStream& out, const tf2::Transform& t, double timestamp, const char* label) {
     if(label) out << label << ": ";
     out << timestamp << " " << t.getOrigin().x() << " " << t.getOrigin().y() << " " << t.getOrigin().z() << " " << t.getRotation().getX() << " " << t.getRotation().getY() << " " << t.getRotation().getZ() << " " << t.getRotation().getW() << "\n";
 }
@@ -95,21 +112,21 @@ void logTransform(QTextStream& out, const tf::Transform& t, double timestamp, co
 
 QMatrix4x4 g2o2QMatrix(const g2o::SE3Quat se3) {
     Eigen::Matrix<float, 4, 4> m = se3.to_homogeneous_matrix().cast<float>(); //_Matrix< 4, 4, double >
-    ROS_DEBUG_STREAM("Eigen Matrix:\n" << m);
+    RCLCPP_DEBUG_STREAM(rclcpp::get_logger("rgbdslam"), "Eigen Matrix:\n" << m);
     QMatrix4x4 qmat( static_cast<float*>( m.data()), 4, 4);
     // g2o/Eigen seems to use a different row-major/column-major array layout
     printQMatrix4x4("from conversion", qmat.transposed());//thus the transposes
     return qmat.transposed();//thus the transposes
 }
 
-tf::Transform g2o2TF(const g2o::SE3Quat se3) {
-    tf::Transform result;
-    tf::Vector3 translation;
+tf2::Transform g2o2TF(const g2o::SE3Quat se3) {
+    tf2::Transform result;
+    tf2::Vector3 translation;
     translation.setX(se3.translation().x());
     translation.setY(se3.translation().y());
     translation.setZ(se3.translation().z());
 
-    tf::Quaternion rotation;
+    tf2::Quaternion rotation;
     rotation.setX(se3.rotation().x());
     rotation.setY(se3.rotation().y());
     rotation.setZ(se3.rotation().z());
@@ -121,13 +138,34 @@ tf::Transform g2o2TF(const g2o::SE3Quat se3) {
     return result;
 }
 
+geometry_msgs::msg::TransformStamped createTransformStamped(const tf2::Transform& transform,
+                                                             const rclcpp::Time& stamp,
+                                                             const std::string& frame_id,
+                                                             const std::string& child_frame_id) {
+    geometry_msgs::msg::TransformStamped result;
+    result.header.stamp = stamp;
+    result.header.frame_id = frame_id;
+    result.child_frame_id = child_frame_id;
+
+    result.transform.translation.x = transform.getOrigin().x();
+    result.transform.translation.y = transform.getOrigin().y();
+    result.transform.translation.z = transform.getOrigin().z();
+
+    result.transform.rotation.x = transform.getRotation().x();
+    result.transform.rotation.y = transform.getRotation().y();
+    result.transform.rotation.z = transform.getRotation().z();
+    result.transform.rotation.w = transform.getRotation().w();
+
+    return result;
+}
+
 #ifdef HEMACLOUDS
 void transformAndAppendPointCloud (const pointcloud_type &cloud_in, 
                                    pcl::PointCloud<hema::PointXYZRGBCamSL> &cloud_to_append_to,
-                                   const tf::Transform transformation, float max_Depth, int idx)
+                                   const tf2::Transform transformation, float max_Depth, int idx)
 {
     Eigen::Matrix4f eigen_transform;
-    pcl_ros::transformAsMatrix(transformation, eigen_transform);
+    tf2TransformToEigen(transformation, eigen_transform);
     size_t original_size = cloud_to_append_to.size();
     cloud_to_append_to.points.reserve(cloud_in.size()+original_size);
 
@@ -173,20 +211,20 @@ void transformAndAppendPointCloud (const pointcloud_type &cloud_in,
 /** \brief Apply an affine transform defined by an Eigen Transform
   * \param cloud_in the input point cloud
   * \param cloud_to_append_to the transformed cloud will be appended to this one
-  * \param transform a tf::Transform stating the transformation of cloud_to_append_to relative to cloud_in
+  * \param transform a tf2::Transform stating the transformation of cloud_to_append_to relative to cloud_in
   * \note The density of the point cloud is lost, if parameter preserve_raster_on_save is set, as NaNs will be copied to keep raster structure
   * \note Can not(?) be used with cloud_in equal to cloud_to_append_to
   */
 //template <typename PointT> void
 //transformAndAppendPointCloud (const pcl::PointCloud<PointT> &cloud_in, pcl::PointCloud<PointT> &cloud_to_append_to,
-//                              const tf::Transform transformation)
+//                              const tf2::Transform transformation)
 void transformAndAppendPointCloud (const pointcloud_type &cloud_in, 
                                    pointcloud_type &cloud_to_append_to,
-                                   const tf::Transform transformation, float max_Depth, int )
+                                   const tf2::Transform transformation, float max_Depth, int )
 {
     bool compact = !ParameterServer::instance()->get<bool>("preserve_raster_on_save");
     Eigen::Matrix4f eigen_transform;
-    pcl_ros::transformAsMatrix(transformation, eigen_transform);
+    tf2TransformToEigen(transformation, eigen_transform);
     unsigned int cloud_to_append_to_original_size = cloud_to_append_to.size();
     if(cloud_to_append_to.points.size() ==0){
         cloud_to_append_to.header   = cloud_in.header;
@@ -195,8 +233,8 @@ void transformAndAppendPointCloud (const pointcloud_type &cloud_in,
         cloud_to_append_to.is_dense = false;
     }
 
-    ROS_DEBUG("max_Depth = %f", max_Depth);
-    ROS_DEBUG("cloud_to_append_to_original_size = %i", cloud_to_append_to_original_size);
+    RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "max_Depth = %f", max_Depth);
+    RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "cloud_to_append_to_original_size = %i", cloud_to_append_to_original_size);
 
     //Append all points untransformed. This also copies other fields, e.g rgb
     cloud_to_append_to += cloud_in;
@@ -223,7 +261,7 @@ void transformAndAppendPointCloud (const pointcloud_type &cloud_in,
            continue;
          }
       }
-      if (pcl_isnan (cloud_in.points[i].x) || pcl_isnan (cloud_in.points[i].y) || pcl_isnan (cloud_in.points[i].z)){
+      if (std::isnan (cloud_in.points[i].x) || std::isnan (cloud_in.points[i].y) || std::isnan (cloud_in.points[i].z)){
          if(!compact) j++; //Skip, but leave output as is
          continue;
       }
@@ -239,11 +277,11 @@ void transformAndAppendPointCloud (const pointcloud_type &cloud_in,
 #endif //HEMACLOUDS
 
 //do spurious type conversions
-geometry_msgs::Point pointInWorldFrame(const Eigen::Vector4f& point3d, const g2o::VertexSE3::EstimateType& transf)
+geometry_msgs::msg::Point pointInWorldFrame(const Eigen::Vector4f& point3d, const g2o::VertexSE3::EstimateType& transf)
 {
     Eigen::Vector3d tmp(point3d[0], point3d[1], point3d[2]);
     tmp = transf * tmp; //transform to world frame
-    geometry_msgs::Point p;
+    geometry_msgs::msg::Point p;
     p.x = tmp.x(); 
     p.y = tmp.y(); 
     p.z = tmp.z();
@@ -272,7 +310,7 @@ void mat2components(const Eigen::Matrix4f& t, double& roll, double& pitch, doubl
 void trafoSize(const Eigen::Isometry3d& t, double& angle, double& dist){
   angle = acos((t.rotation().trace() -1)/2 ) *180.0 / M_PI;
   dist = t.translation().norm();
-  ROS_INFO("Rotation:% 4.2f, Distance: % 4.3fm", angle, dist);
+  RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Rotation:% 4.2f, Distance: % 4.3fm", angle, dist);
 }
 
 bool isBigTrafo(const Eigen::Isometry3d& t){
@@ -302,7 +340,7 @@ bool isBigTrafo(const Eigen::Matrix4f& t){
 
 bool isSmallTrafo(const Eigen::Isometry3d& t, double seconds){
     if(seconds <= 0.0){
-      ROS_WARN("Time delta invalid: %f. Skipping test for small transformation", seconds);
+      RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Time delta invalid: %f. Skipping test for small transformation", seconds);
       return true;
     }
     
@@ -316,13 +354,13 @@ bool isSmallTrafo(const Eigen::Isometry3d& t, double seconds){
 
 bool isSmallTrafo(const g2o::SE3Quat& t, double seconds){
     if(seconds <= 0.0){
-      ROS_WARN("Time delta invalid: %f. Skipping test for small transformation", seconds);
+      RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Time delta invalid: %f. Skipping test for small transformation", seconds);
       return true;
     }
     float angle_around_axis = 2.0*acos(t.rotation().w()) *180.0 / M_PI;
     float dist = t.translation().norm();
     QString infostring;
-    ROS_DEBUG("Rotation:% 4.2f, Distance: % 4.3fm", angle_around_axis, dist);
+    RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Rotation:% 4.2f, Distance: % 4.3fm", angle_around_axis, dist);
     infostring.sprintf("Rotation:% 4.2f, Distance: % 4.3fm", angle_around_axis, dist);
     //Q_EMIT setGUIInfo2(infostring);
     ParameterServer* ps =  ParameterServer::instance();
@@ -335,7 +373,7 @@ bool isBigTrafo(const g2o::SE3Quat& t){
     float angle_around_axis = 2.0*acos(t.rotation().w()) *180.0 / M_PI;
     float dist = t.translation().norm();
     QString infostring;
-    ROS_DEBUG("Rotation:% 4.2f, Distance: % 4.3fm", angle_around_axis, dist);
+    RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Rotation:% 4.2f, Distance: % 4.3fm", angle_around_axis, dist);
     infostring.sprintf("Rotation:% 4.2f, Distance: % 4.3fm", angle_around_axis, dist);
     //Q_EMIT setGUIInfo2(infostring);
     ParameterServer* ps =  ParameterServer::instance();
@@ -369,7 +407,7 @@ bool triangleRayIntersection(Eigen::Vector3d triangle1,Eigen::Vector3d triangle2
 */
 
 
-g2o::SE3Quat tf2G2O(const tf::Transform t) 
+g2o::SE3Quat tf2G2O(const tf2::Transform t) 
 {
   Eigen::Quaterniond eigen_quat(t.getRotation().getW(), t.getRotation().getX(), t.getRotation().getY(), t.getRotation().getZ());
   Eigen::Vector3d translation(t.getOrigin().x(), t.getOrigin().y(), t.getOrigin().z());
@@ -407,7 +445,7 @@ std::string openCVCode2String(unsigned int code){
 }
 
 void printMatrixInfo(const cv::Mat& image, std::string name){
-  ROS_INFO_STREAM("Matrix " << name << " - Type:" << openCVCode2String(image.type()) <<  " rows: " <<  image.rows  <<  " cols: " <<  image.cols);
+  RCLCPP_INFO_STREAM(rclcpp::get_logger("rgbdslam"), "Matrix " << name << " - Type:" << openCVCode2String(image.type()) <<  " rows: " <<  image.rows  <<  " cols: " <<  image.cols);
 }
 
 
@@ -425,24 +463,24 @@ void depthToCV8UC1(cv::Mat& depth_img, cv::Mat& mono8_img){
   }
   else {
     printMatrixInfo(depth_img, "Depth Image");
-    ROS_ERROR_STREAM("Don't know how to handle depth image of type "<< openCVCode2String(depth_img.type()));
+    RCLCPP_ERROR_STREAM(rclcpp::get_logger("rgbdslam"), "Don't know how to handle depth image of type "<< openCVCode2String(depth_img.type()));
   }
 }
 
-bool asyncFrameDrop(ros::Time depth, ros::Time rgb)
+bool asyncFrameDrop(rclcpp::Time depth, rclcpp::Time rgb)
 {
-  long rgb_timediff = abs(static_cast<long>(rgb.nsec) - static_cast<long>(depth.nsec));
+  long rgb_timediff = abs(static_cast<long>(rgb.nanoseconds()) - static_cast<long>(depth.nanoseconds()));
   if(rgb_timediff > 33333333){
-     ROS_DEBUG("Depth image time: %d - %d", depth.sec,   depth.nsec);
-     ROS_DEBUG("RGB   image time: %d - %d", rgb.sec, rgb.nsec);
-     ROS_INFO("Depth and RGB image off more than 1/30sec: %li (nsec)", rgb_timediff);
+     RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Depth image time: %ld (nsec)", depth.nanoseconds());
+     RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "RGB   image time: %ld (nsec)", rgb.nanoseconds());
+     RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Depth and RGB image off more than 1/30sec: %li (nsec)", rgb_timediff);
      if(ParameterServer::instance()->get<bool>("drop_async_frames")){
-       ROS_WARN("Asynchronous frames ignored. See parameters if you want to keep async frames.");
+       RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Asynchronous frames ignored. See parameters if you want to keep async frames.");
        return true;
      }
   } else {
-     ROS_DEBUG("Depth image time: %d - %d", depth.sec,   depth.nsec);
-     ROS_DEBUG("RGB   image time: %d - %d", rgb.sec, rgb.nsec);
+     RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Depth image time: %ld (nsec)", depth.nanoseconds());
+     RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "RGB   image time: %ld (nsec)", rgb.nanoseconds());
   }
   return false;
 }
@@ -464,9 +502,9 @@ typedef union
 } RGBValue;
 ///\endcond
 
-pointcloud_type* createXYZRGBPointCloud (const cv::Mat& depth_img, 
+pointcloud_type* createXYZRGBPointCloud (const cv::Mat& depth_img,
                                          const cv::Mat& rgb_img,
-                                         const sensor_msgs::CameraInfoConstPtr& cam_info) 
+                                         const sensor_msgs::msg::CameraInfo::ConstSharedPtr& cam_info) 
 {
   ScopedTimer s(__FUNCTION__);
   pointcloud_type* cloud (new pointcloud_type() );
@@ -477,7 +515,7 @@ pointcloud_type* createXYZRGBPointCloud (const cv::Mat& depth_img,
   ParameterServer* ps = ParameterServer::instance();
   int data_skip_step = ps->get<int>("cloud_creation_skip_step");
   if(depth_img.rows % data_skip_step != 0 || depth_img.cols % data_skip_step != 0){
-    ROS_WARN("The parameter cloud_creation_skip_step is not a divisor of the depth image dimensions. This will most likely crash the program!");
+    RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "The parameter cloud_creation_skip_step is not a divisor of the depth image dimensions. This will most likely crash the program!");
   }
   cloud->height = ceil(depth_img.rows / static_cast<float>(data_skip_step));
   cloud->width = ceil(depth_img.cols / static_cast<float>(data_skip_step));
@@ -554,13 +592,16 @@ pointcloud_type* createXYZRGBPointCloud (const cv::Mat& depth_img,
 
   return cloud;
 }
-pointcloud_type* createXYZRGBPointCloud (const sensor_msgs::ImageConstPtr& depth_msg, 
-                                         const sensor_msgs::ImageConstPtr& rgb_msg,
-                                         const sensor_msgs::CameraInfoConstPtr& cam_info) 
+pointcloud_type* createXYZRGBPointCloud (const sensor_msgs::msg::Image::ConstSharedPtr& depth_msg,
+                                         const sensor_msgs::msg::Image::ConstSharedPtr& rgb_msg,
+                                         const sensor_msgs::msg::CameraInfo::ConstSharedPtr& cam_info) 
 {
   ScopedTimer s(__FUNCTION__);
   pointcloud_type* cloud (new pointcloud_type() );
-  myHeader h(0, depth_msg->header.stamp,  rgb_msg->header.frame_id);
+  std_msgs::msg::Header ros_header;
+  ros_header.stamp = depth_msg->header.stamp;
+  ros_header.frame_id = rgb_msg->header.frame_id;
+  myHeader h(ros_header);
   cloud->header = h;
   //cloud->header.stamp     = depth_msg->header.stamp;
   //cloud->header.frame_id  = rgb_msg->header.frame_id;
@@ -579,7 +620,7 @@ pointcloud_type* createXYZRGBPointCloud (const sensor_msgs::ImageConstPtr& depth
   if(rgb_msg->encoding.compare("bgr8") == 0) { red_idx = 2; blue_idx = 0; }
 
 
-  ROS_ERROR_COND(pixel_data_size == 0, "Unknown image encoding: %s!", rgb_msg->encoding.c_str());
+  RCLCPP_ERROR_EXPRESSION(rclcpp::get_logger("rgbdslam"),pixel_data_size == 0, "Unknown image encoding: %s!", rgb_msg->encoding.c_str());
   unsigned int color_row_step, color_pix_step, depth_pix_step, depth_row_step;
   color_pix_step = pixel_data_size * (rgb_msg->width / cloud->width);
   color_row_step = pixel_data_size * (rgb_msg->height / cloud->height -1 ) * rgb_msg->width;
@@ -648,8 +689,8 @@ double errorFunction(const Eigen::Vector4f& x1, const double x1_depth_cov,
   const double raster_cov_x = raster_stddev_x * raster_stddev_x;
   const double raster_cov_y = raster_stddev_y * raster_stddev_y;
 
-  ROS_DEBUG_COND(x1(3) != 1.0, "4th element of x1 should be 1.0, is %f", x1(3));
-  ROS_DEBUG_COND(x2(3) != 1.0, "4th element of x2 should be 1.0, is %f", x2(3));
+  RCLCPP_DEBUG_EXPRESSION(rclcpp::get_logger("rgbdslam"),x1(3) != 1.0, "4th element of x1 should be 1.0, is %f", x1(3));
+  RCLCPP_DEBUG_EXPRESSION(rclcpp::get_logger("rgbdslam"),x2(3) != 1.0, "4th element of x2 should be 1.0, is %f", x2(3));
   
   Eigen::Vector3d mu_1 = x1.head<3>().cast<double>();
   Eigen::Vector3d mu_2 = x2.head<3>().cast<double>();
@@ -674,7 +715,7 @@ double errorFunction(const Eigen::Vector4f& x1, const double x1_depth_cov,
 
   Eigen::Matrix3d cov_sum = (cov1inv_in_frame_2 + cov2inv);
   Eigen::Matrix3d inv_cov_sum = cov_sum.inverse();
-  ROS_ERROR_STREAM_COND(inv_cov_sum!=inv_cov_sum,"Sum of Covariances not invertible: \n" << cov_sum);
+  RCLCPP_ERROR_STREAM_EXPRESSION(rclcpp::get_logger("rgbdslam"),inv_cov_sum!=inv_cov_sum,"Sum of Covariances not invertible: \n" << cov_sum);
 
   Eigen::Vector3d x_ml;//Max Likelhood Position of latent point, that caused the sensor msrmnt
   x_ml = inv_cov_sum * (cov1inv_in_frame_2 * mu_1_in_frame_2 + cov2inv * mu_2); // (Σ₁⁻¹ +  Σ₂⁻¹)⁻¹(Σ₁⁻¹μ₁  +  Σ₂⁻¹μ₂)
@@ -687,10 +728,10 @@ double errorFunction(const Eigen::Vector4f& x1, const double x1_depth_cov,
 
   if(!(bad_mahalanobis_distance >= 0.0))
   {
-    ROS_ERROR_STREAM("Non-Positive Mahalanobis Distance");
+    RCLCPP_ERROR_STREAM(rclcpp::get_logger("rgbdslam"), "Non-Positive Mahalanobis Distance");
     return std::numeric_limits<double>::max();
   }
-  ROS_DEBUG_STREAM_NAMED("statistics", "Mahalanobis ML: " << std::setprecision(25) << bad_mahalanobis_distance);
+  RCLCPP_DEBUG_STREAM(rclcpp::get_logger("rgbdslam"), "Mahalanobis ML: " << std::setprecision(25) << bad_mahalanobis_distance);
   return bad_mahalanobis_distance;
 }
 
@@ -753,7 +794,7 @@ double errorFunction2(const Eigen::Vector4f& x1,
   // Δμ⁽²⁾ =  μ₁⁽²⁾ - μ₂⁽²⁾
   Eigen::Vector3d delta_mu_in_frame_2 = mu_1_in_frame_2 - mu_2;
   if(std::isnan(delta_mu_in_frame_2(2))){
-    ROS_ERROR("Unexpected NaN");
+    RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "Unexpected NaN");
     return std::numeric_limits<double>::max();
   }
   // Σc = (Σ₁ + Σ₂)
@@ -783,7 +824,8 @@ float getMinDepthInNeighborhood(const cv::Mat& depth, cv::Point2f center, float 
     double minZ = std::numeric_limits<float>::quiet_NaN();
     cv::minMaxLoc(neigborhood, &minZ);
     if(minZ == 0.0){ //FIXME: Why are there features with depth set to zero?
-      ROS_INFO_THROTTLE(1,"Caught feature with zero in depth neighbourhood");
+      static rclcpp::Clock throttle_clock(RCL_ROS_TIME);
+      RCLCPP_INFO_THROTTLE(rclcpp::get_logger("rgbdslam"), throttle_clock, 1000, "Caught feature with zero in depth neighbourhood");
       minZ = std::numeric_limits<float>::quiet_NaN();
     }
 
@@ -793,7 +835,7 @@ float getMinDepthInNeighborhood(const cv::Mat& depth, cv::Point2f center, float 
 
 //#include "parameter_server.h" //For pointcloud definitions
 #include <pcl/conversions.h>
-//#include <pcl_ros/transforms.h>
+//
 
 //#include <Eigen/Core>
 #include <math.h>
@@ -801,7 +843,7 @@ float getMinDepthInNeighborhood(const cv::Mat& depth, cv::Point2f center, float 
 #define SQRT_2 1.41421
 #define LOG_SQRT_2_PI = 0.9189385332
 
-inline int round(float d)
+inline int my_round(float d)
 {
   return static_cast<int>(floor(d + 0.5));
 }
@@ -814,7 +856,7 @@ double cdf(double x, double mu, double sigma)
 void observationLikelihood(const Eigen::Matrix4f& proposed_transformation,//new to old
                              pointcloud_type::Ptr new_pc,
                              pointcloud_type::Ptr old_pc,
-                             const sensor_msgs::CameraInfo& old_cam_info,
+                             const sensor_msgs::msg::CameraInfo& old_cam_info,
                              double& likelihood, 
                              double& confidence,
                              unsigned int& inliers,
@@ -834,15 +876,15 @@ void observationLikelihood(const Eigen::Matrix4f& proposed_transformation,//new 
   }
   if(old_pc->width <= 1 || old_pc->height <= 1){
     //We need structured point clouds
-    ROS_ERROR("Point Cloud seems to be non-structured: %u/%u (w/h). Observation can not be evaluated! ", old_pc->width, old_pc->height);
+    RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "Point Cloud seems to be non-structured: %u/%u (w/h). Observation can not be evaluated! ", old_pc->width, old_pc->height);
     if(ParameterServer::instance()->get<double>("voxelfilter_size") > 0){
-      ROS_ERROR("The parameter voxelfilter_size is set. This is incompatible with the environment measurement model (parameter 'observability_threshold')");
+      RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "The parameter voxelfilter_size is set. This is incompatible with the environment measurement model (parameter 'observability_threshold')");
     }
     inliers = all = 1;
     return;
   }
   if(old_pc->width != new_pc->width){
-    ROS_ERROR("Differing cloud dimensions: %d vs %d width. Skipping observationLikelihood.", old_pc->width, new_pc->width);
+    RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "Differing cloud dimensions: %d vs %d width. Skipping observationLikelihood.", old_pc->width, new_pc->width);
     return;
   }
 
@@ -877,13 +919,13 @@ void observationLikelihood(const Eigen::Matrix4f& proposed_transformation,//new 
       point_type& p = new_pc_transformed.at(new_rx, new_ry);
       if(p.z != p.z) continue; //NaN
       if(p.z < 0) continue; // Behind the camera
-      int old_rx_center = round((p.x / p.z)* fx + cx);
-      int old_ry_center = round((p.y / p.z)* fy + cy);
-      //ROS_INFO_COND(new_ry % 32 == 0 && new_rx % 32 == 0, "Projected point from [%d, %d] to [%d, %d]", new_rx, new_ry, old_rx_center, old_ry_center);
+      int old_rx_center = my_round((p.x / p.z)* fx + cx);
+      int old_ry_center = my_round((p.y / p.z)* fy + cy);
+      //if(new_ry % 32 == 0 && new_rx % 32 == 0, "Projected point from [%d, %d] to [%d, %d]", new_rx, new_ry, old_rx_center, old_ry_center);
       if(old_rx_center >= (int)old_pc->width || old_rx_center < 0 ||
          old_ry_center >= (int)old_pc->height|| old_ry_center < 0 )
       {
-        ROS_DEBUG("New point not projected into old image, skipping");
+        RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "New point not projected into old image, skipping");
         continue;
       }
       int nbhd = 2; //1 => 3x3 neighbourhood
@@ -909,7 +951,7 @@ void observationLikelihood(const Eigen::Matrix4f& proposed_transformation,//new 
           
           //Cumulative of position: probability of being occluded
           double p_new_in_front = cdf(old_p.z, p.z, sqrt(joint_sigma));
-          //ROS_INFO("Msrmnt. dz=%g MHD=%g sigma=%g obs_p=%g, behind_p=%g", dz, mahal_dist, sqrt(joint_sigma), observation_p, p_new_in_front);
+          //RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Msrmnt. dz=%g MHD=%g sigma=%g obs_p=%g, behind_p=%g", dz, mahal_dist, sqrt(joint_sigma), observation_p, p_new_in_front);
           if( p_new_in_front < 0.001)
           { // it is in behind and outside the 99.8% interval
             occluded_point = true; //Outside, but occluded
@@ -985,9 +1027,9 @@ double rejectionSignificance(const Eigen::Matrix4f& proposed_transformation,//ne
   }
   if(old_pc->width <= 1 || old_pc->height <= 1){
     //We need structured point clouds
-    ROS_ERROR("Point Cloud seems to be non-structured: %u/%u (w/h). Observation can not be evaluated! ", old_pc->width, old_pc->height);
+    RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "Point Cloud seems to be non-structured: %u/%u (w/h). Observation can not be evaluated! ", old_pc->width, old_pc->height);
     if(ParameterServer::instance()->get<double>("voxelfilter_size") > 0){
-      ROS_ERROR("The parameter voxelfilter_size is set. This is incompatible with the environment measurement model (parameter 'observability_threshold')");
+      RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "The parameter voxelfilter_size is set. This is incompatible with the environment measurement model (parameter 'observability_threshold')");
     }
     return 1.0;
   }
@@ -1012,12 +1054,12 @@ double rejectionSignificance(const Eigen::Matrix4f& proposed_transformation,//ne
       //TODO: Cache this?
       point_type& p = new_pc_transformed.at(new_rx, new_ry);
       if(p.z != p.z) continue; //NaN
-      int old_rx_center = round((p.x / p.z)* fx + cx);
-      int old_ry_center = round((p.y / p.z)* fy + cy);
+      int old_rx_center = my_round((p.x / p.z)* fx + cx);
+      int old_ry_center = my_round((p.y / p.z)* fy + cy);
       if(old_rx_center >= (int)old_pc->width || old_rx_center < 0 ||
          old_ry_center >= (int)old_pc->height|| old_ry_center < 0 )
       {
-        ROS_DEBUG("New point not projected into old image, skipping");
+        RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "New point not projected into old image, skipping");
         continue;
       }
       int nbhd = 10; //1 => 3x3 neighbourhood
@@ -1035,7 +1077,7 @@ double rejectionSignificance(const Eigen::Matrix4f& proposed_transformation,//ne
           
           const point_type& old_p = old_pc->at(old_rx, old_ry);
           if(old_p.z != old_p.z) continue; //NaN
-          //ROS_INFO("Msrmnt. P1: (%f;%f;%f) P2: (%f;%f;%f)", p.x, p.y, p.z, old_p.x, old_p.y, old_p.z);
+          //RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Msrmnt. P1: (%f;%f;%f) P2: (%f;%f;%f)", p.x, p.y, p.z, old_p.x, old_p.y, old_p.z);
           
           //Sensor model
           //New point (p) is projected to old point (old_p)
@@ -1076,7 +1118,7 @@ double rejectionSignificance(const Eigen::Matrix4f& proposed_transformation,//ne
               occluded_point = true;
             }
           }
-          //ROS_INFO("Msrmnt. dz=%g MHD=%g sigma=%g obs_p=%g, behind_p=%g", dz, mahal_dist, sqrt(joint_cov), observation_p, p_new_in_front);
+          //RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Msrmnt. dz=%g MHD=%g sigma=%g obs_p=%g, behind_p=%g", dz, mahal_dist, sqrt(joint_cov), observation_p, p_new_in_front);
         }
       }//End neighbourhood loop
       end_of_neighbourhood_loop:
@@ -1128,8 +1170,8 @@ double rejectionSignificance(const Eigen::Matrix4f& proposed_transformation,//ne
   boost::math::chi_squared chi_square(observation_count);
   double p_value = boost::math::cdf(chi_square, sum_mahalanobis_sq);
   double quantile = boost::math::quantile(chi_square, 0.75);
-  ROS_INFO("Hypothesis Checking: Chi² with %f degrees of freedom. 75%% Quantile: %g, MD: %g", observation_count, quantile, sum_mahalanobis_sq);
-  ROS_INFO("Hypothesis Checking: P-Value: %.20g, good_point_ratio: %d/%d: %g, occluded points: %d", p_value, good_points, good_points+bad_points, ((float)good_points)/(good_points+bad_points), occluded_points);
+  RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Hypothesis Checking: Chi² with %f degrees of freedom. 75%% Quantile: %g, MD: %g", observation_count, quantile, sum_mahalanobis_sq);
+  RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Hypothesis Checking: P-Value: %.20g, good_point_ratio: %d/%d: %g, occluded points: %d", p_value, good_points, good_points+bad_points, ((float)good_points)/(good_points+bad_points), occluded_points);
   return p_value;
 }
 
@@ -1142,8 +1184,8 @@ bool observation_criterion_met(unsigned int inliers, unsigned int outliers, unsi
   bool criterion1_met = quality > obs_thresh; //TODO: parametrice certainty (and use meaningful statistic)
   bool criterion2_met = certainty > 0.25; //TODO: parametrice certainty (and use meaningful statistic)
   bool both_criteria_met = criterion1_met && criterion2_met;
-  ROS_WARN_COND(!criterion1_met, "Transformation does not meet observation likelihood criterion, because of ratio good/(good+bad): %f. Threshold: %f", inliers/static_cast<float>(inliers+outliers), obs_thresh);
-  ROS_WARN_COND(!criterion2_met, "Transformation does not meet observation likelihood criterion, because of ratio good/(all): %f. Threshold: 0.25", certainty);
+  RCLCPP_WARN_EXPRESSION(rclcpp::get_logger("rgbdslam"),!criterion1_met, "Transformation does not meet observation likelihood criterion, because of ratio good/(good+bad): %f. Threshold: %f", inliers/static_cast<float>(inliers+outliers), obs_thresh);
+  RCLCPP_WARN_EXPRESSION(rclcpp::get_logger("rgbdslam"),!criterion2_met, "Transformation does not meet observation likelihood criterion, because of ratio good/(all): %f. Threshold: 0.25", certainty);
   return both_criteria_met;
 }
 
@@ -1164,7 +1206,7 @@ void overlay_edges(cv::Mat visual, cv::Mat depth, cv::Mat& visual_edges, cv::Mat
 {
   if(visual.type() != CV_8UC1){
     visual_edges = cv::Mat( visual.rows, visual.cols, CV_8UC1); 
-    cv::cvtColor(visual, visual_edges, CV_RGB2GRAY);
+    cv::cvtColor(visual, visual_edges, cv::COLOR_RGB2GRAY);
   }
   else 
   {

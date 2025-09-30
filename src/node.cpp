@@ -53,7 +53,7 @@
 #include "misc2.h"
 #include <pcl/filters/voxel_grid.h>
 #include <pcl/filters/impl/voxel_grid.hpp>
-#include <opencv/highgui.h>
+#include <opencv2/highgui.hpp>
 #ifdef USE_PCL_ICP
 #include "icp.h"
 #endif
@@ -74,7 +74,7 @@ void removeDepthless(std::vector<cv::KeyPoint>& feature_locations_2d, const cv::
     if (p2d.x >= depth.cols || p2d.x < 0 ||
         p2d.y >= depth.rows || p2d.y < 0 ||
         std::isnan(p2d.x) || std::isnan(p2d.y)){ //TODO: Unclear why points should be outside the image or be NaN
-      ROS_WARN_STREAM("Ignoring invalid keypoint: " << p2d); //Does it happen at all? If not, remove this code block
+      RCLCPP_WARN_STREAM(rclcpp::get_logger("rgbdslam"), "Ignoring invalid keypoint: " << p2d); //Does it happen at all? If not, remove this code block
       feature_locations_2d.erase(feature_locations_2d.begin()+i);
       continue;
     }
@@ -87,7 +87,7 @@ void removeDepthless(std::vector<cv::KeyPoint>& feature_locations_2d, const cv::
     // Check for invalid measurements
     if(std::isnan (Z))
     {
-      ROS_INFO("%.3u. Feature (%f %f) has been extracted at NaN depth. Omitting", i, p2d.x, p2d.y);
+      RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "%.3u. Feature (%f %f) has been extracted at NaN depth. Omitting", i, p2d.x, p2d.y);
       //FIXME Use parameter here to choose whether to use
       feature_locations_2d.erase(feature_locations_2d.begin()+i);
       continue;
@@ -98,10 +98,10 @@ void removeDepthless(std::vector<cv::KeyPoint>& feature_locations_2d, const cv::
 
 //!Construct node without precomputed point cloud. Computes the point cloud on
 //!demand, possibly subsampled
-Node::Node(const cv::Mat& visual, 
+Node::Node(const cv::Mat& visual,
            const cv::Mat& depth,
            const cv::Mat& detection_mask,
-           const sensor_msgs::CameraInfoConstPtr& cam_info, 
+           const sensor_msgs::msg::CameraInfo::ConstSharedPtr& cam_info, 
            myHeader depth_header,
            cv::Ptr<cv::Feature2D> detector,
            cv::Ptr<cv::DescriptorExtractor> extractor) :
@@ -113,9 +113,9 @@ Node::Node(const cv::Mat& visual,
   pc_col(new pointcloud_type()),
   flannIndex(NULL),
   header_(depth_header),
-  base2points_(tf::Transform::getIdentity(), depth_header.stamp, ParameterServer::instance()->get<std::string>("base_frame_name"), depth_header.frame_id),
-  ground_truth_transform_(tf::Transform::getIdentity(), depth_header.stamp, ParameterServer::instance()->get<std::string>("ground_truth_frame_name"), ParameterServer::instance()->get<std::string>("base_frame_name")),
-  odom_transform_(tf::Transform::getIdentity(), depth_header.stamp, "missing_odometry", depth_header.frame_id),
+  base2points_(createTransformStamped(tf2::Transform::getIdentity(), depth_header.stamp, ParameterServer::instance()->get<std::string>("base_frame_name"), depth_header.frame_id)),
+  ground_truth_transform_(createTransformStamped(tf2::Transform::getIdentity(), depth_header.stamp, ParameterServer::instance()->get<std::string>("ground_truth_frame_name"), ParameterServer::instance()->get<std::string>("base_frame_name"))),
+  odom_transform_(createTransformStamped(tf2::Transform::getIdentity(), depth_header.stamp, "missing_odometry", depth_header.frame_id)),
   initial_node_matches_(0),
   cam_info_(*cam_info)
 {
@@ -138,7 +138,7 @@ Node::Node(const cv::Mat& visual,
 
   cv::Mat gray_img; 
   if(visual.type() == CV_8UC3){
-    cv::cvtColor(visual, gray_img, CV_RGB2GRAY);
+    cv::cvtColor(visual, gray_img, cv::COLOR_RGB2GRAY);
   } else {
     gray_img = visual;
   }
@@ -155,7 +155,7 @@ Node::Node(const cv::Mat& visual,
 #endif
   {
     ScopedTimer s("Feature Detection");
-    ROS_FATAL_COND(detector.empty(), "No valid detector!");
+    if(detector.empty(), "No valid detector!");
 
     detector->detect( gray_img, feature_locations_2d_, detection_mask);// fill 2d locations
   }
@@ -173,9 +173,9 @@ Node::Node(const cv::Mat& visual,
     } 
     if(descriptors.size() > 0){
       projectTo3DSiftGPU(feature_locations_2d_, feature_locations_3d_, depth, cam_info, descriptors, feature_descriptors_); 
-      ROS_INFO("Siftgpu Feature Descriptors size: %d x %d", feature_descriptors_.rows, feature_descriptors_.cols);
+      RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Siftgpu Feature Descriptors size: %d x %d", feature_descriptors_.rows, feature_descriptors_.cols);
     } else {
-      ROS_WARN("No descriptors for current image!");
+      RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "No descriptors for current image!");
     }
     //std::cout << "feature descriptors = "<< std::endl << std::setprecision(3)  << feature_descriptors_<< std::endl;
   }
@@ -194,30 +194,30 @@ Node::Node(const cv::Mat& visual,
       feature_locations_2d_[i].class_id = i;
       feature_locations_2d_[i].pt.x = round(feature_locations_2d_[i].pt.x);
       feature_locations_2d_[i].pt.y = round(feature_locations_2d_[i].pt.y);
-      ROS_WARN("%u. Keypoint %.3i: (%f %f)", i, feature_locations_2d_[i].class_id, feature_locations_2d_[i].pt.x, feature_locations_2d_[i].pt.y);
+      RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "%u. Keypoint %.3i: (%f %f)", i, feature_locations_2d_[i].class_id, feature_locations_2d_[i].pt.x, feature_locations_2d_[i].pt.y);
     }*/
 
 
     ScopedTimer s("Feature Extraction");
     extractor->compute(gray_img, feature_locations_2d_, feature_descriptors_); //fill feature_descriptors_ with information 
     /*for(unsigned int i = 0; i < feature_locations_2d_.size(); i++){
-      ROS_WARN("%.3u. EKeypoint1 %.3i: (%f %f)", i, feature_locations_2d_[i].class_id, feature_locations_2d_[i].pt.x, feature_locations_2d_[i].pt.y);
+      RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "%.3u. EKeypoint1 %.3i: (%f %f)", i, feature_locations_2d_[i].class_id, feature_locations_2d_[i].pt.x, feature_locations_2d_[i].pt.y);
     }*/
     removeDepthless(feature_locations_2d_, depth);//FIXME: Unnecessary?
     /* for(unsigned int i = 0; i < feature_locations_2d_.size(); i++){
-      ROS_WARN("%.3u. EKeypoint %.3i: (%f %f)", i, feature_locations_2d_[i].class_id, feature_locations_2d_[i].pt.x, feature_locations_2d_[i].pt.y);
+      RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "%.3u. EKeypoint %.3i: (%f %f)", i, feature_locations_2d_[i].class_id, feature_locations_2d_[i].pt.x, feature_locations_2d_[i].pt.y);
     }  */
     projectTo3D(feature_locations_2d_, feature_locations_3d_, depth, cam_info);
     /* for(unsigned int i = 0; i < feature_locations_2d_.size(); i++){
-      ROS_WARN("%.3u. EKeypoint3 %.3i: (%f %f)", i, feature_locations_2d_[i].class_id, feature_locations_2d_[i].pt.x, feature_locations_2d_[i].pt.y);
+      RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "%.3u. EKeypoint3 %.3i: (%f %f)", i, feature_locations_2d_[i].class_id, feature_locations_2d_[i].pt.x, feature_locations_2d_[i].pt.y);
     }*/
-    ROS_INFO("Keypoints: %zu", feature_locations_2d_.size());
-    ROS_DEBUG("Feature Descriptors size: %d x %d", feature_descriptors_.rows, feature_descriptors_.cols);
+    RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Keypoints: %zu", feature_locations_2d_.size());
+    RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Feature Descriptors size: %d x %d", feature_descriptors_.rows, feature_descriptors_.cols);
   }
   assert(feature_locations_2d_.size() == feature_locations_3d_.size());
   assert(feature_locations_3d_.size() == (unsigned int)feature_descriptors_.rows); 
   feature_matching_stats_.resize(feature_locations_2d_.size(), 0);
-  ROS_INFO_NAMED("statistics", "Feature Count of Node:\t%d", (int)feature_locations_2d_.size());
+  RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Feature Count of Node:\t%d", (int)feature_locations_2d_.size());
   //computeKeypointDepthStats(depth, feature_locations_2d_);
 
 #ifdef USE_ICP_CODE
@@ -261,19 +261,19 @@ Node::Node(const cv::Mat visual,
   pc_col(point_cloud),
   flannIndex(NULL),
   header_(point_cloud->header),
-  base2points_(tf::Transform::getIdentity(), header_.stamp,ParameterServer::instance()->get<std::string>("base_frame_name"), header_.frame_id),
-  ground_truth_transform_(tf::Transform::getIdentity(), header_.stamp, ParameterServer::instance()->get<std::string>("ground_truth_frame_name"), ParameterServer::instance()->get<std::string>("base_frame_name")),
-  odom_transform_(tf::Transform::getIdentity(), header_.stamp, "missing_odometry", header_.frame_id),
+  base2points_(createTransformStamped(tf2::Transform::getIdentity(), header_.stamp, ParameterServer::instance()->get<std::string>("base_frame_name"), header_.frame_id)),
+  ground_truth_transform_(createTransformStamped(tf2::Transform::getIdentity(), header_.stamp, ParameterServer::instance()->get<std::string>("ground_truth_frame_name"), ParameterServer::instance()->get<std::string>("base_frame_name"))),
+  odom_transform_(createTransformStamped(tf2::Transform::getIdentity(), header_.stamp, "missing_odometry", header_.frame_id)),
   initial_node_matches_(0)
 {
   //cv::namedWindow("matches");
   ParameterServer* ps = ParameterServer::instance();
 
-  ROS_INFO_STREAM("Construction of Node with " << ps->get<std::string>("feature_detector_type") << " Features");
+  RCLCPP_INFO_STREAM(rclcpp::get_logger("rgbdslam"), "Construction of Node with " << ps->get<std::string>("feature_detector_type") << " Features");
   ScopedTimer s("Node Constructor");
 
   cv::Mat gray_img; 
-  if(visual.type() == CV_8UC3){ cv::cvtColor(visual, gray_img, CV_RGB2GRAY); } 
+  if(visual.type() == CV_8UC3){ cv::cvtColor(visual, gray_img, cv::COLOR_RGB2GRAY); } 
   else { gray_img = visual; }
 
 
@@ -283,13 +283,13 @@ Node::Node(const cv::Mat visual,
     ScopedTimer s("Feature Detection and Descriptor Extraction");
     SiftGPUWrapper* siftgpu = SiftGPUWrapper::getInstance();
     siftgpu->detect(gray_img, feature_locations_2d_, descriptors);
-    ROS_FATAL_COND(descriptors.size() ==0, "Can't run SiftGPU");
+    if(descriptors.size() ==0, "Can't run SiftGPU");
   } else 
 #endif
   if(ps->get<std::string>("feature_detector_type") != "GICP")
   {
     ScopedTimer s("Feature Detection");
-    ROS_FATAL_COND(detector.empty(), "No valid detector!");
+    if(detector.empty(), "No valid detector!");
     detector->detect( gray_img, feature_locations_2d_, detection_mask);// fill 2d locations
   }
 
@@ -317,7 +317,7 @@ Node::Node(const cv::Mat visual,
     assert(feature_locations_2d_.size() == feature_locations_3d_.size());
     assert(feature_locations_3d_.size() == (unsigned int)feature_descriptors_.rows); 
     feature_matching_stats_.resize(feature_locations_2d_.size(), 0);
-    ROS_INFO_NAMED("statistics", "Feature Count of Node:\t%d", (int)feature_locations_2d_.size());
+    RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Feature Count of Node:\t%d", (int)feature_locations_2d_.size());
     /* Now inside the projection method:
     size_t max_keyp = ps->get<int>("max_keypoints");
     if(feature_locations_2d_.size() > max_keyp) {
@@ -346,7 +346,7 @@ Node::Node(const cv::Mat visual,
      !ps->get<bool>("store_pointclouds") &&
      !ps->get<int>("emm__skip_step"))
   {
-    ROS_WARN("Clearing out points");
+    RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Clearing out points");
     this->clearPointCloud();
   } else if(ps->get<double>("voxelfilter_size") > 0.0) {
     //Let it be voxelfiltered with the call to clearPointCloud
@@ -354,7 +354,7 @@ Node::Node(const cv::Mat visual,
     double vfs = ps->get<double>("voxelfilter_size");
     pcl::VoxelGrid<point_type> sor;
     sor.setLeafSize(vfs,vfs,vfs);
-    pointcloud_type::ConstPtr const_cloud_ptr = boost::make_shared<pointcloud_type> (*pc_col);                                                                 
+    pointcloud_type::ConstPtr const_cloud_ptr = std::make_shared<pointcloud_type> (*pc_col);                                                                 
     sor.setInputCloud (const_cloud_ptr);
     sor.filter (*pc_col);
     */
@@ -372,23 +372,23 @@ Node::~Node() {
     delete flannIndex; flannIndex = NULL;
 }
 
-void Node::setOdomTransform(tf::StampedTransform gt){
+void Node::setOdomTransform(geometry_msgs::msg::TransformStamped gt){
     odom_transform_ = gt;
     odometry_set_=true;
 }
-void Node::setGroundTruthTransform(tf::StampedTransform gt){
+void Node::setGroundTruthTransform(geometry_msgs::msg::TransformStamped gt){
     ground_truth_transform_ = gt;
 }
-void Node::setBase2PointsTransform(tf::StampedTransform& b2p){
+void Node::setBase2PointsTransform(geometry_msgs::msg::TransformStamped& b2p){
     base2points_ = b2p;
 }
-tf::StampedTransform Node::getOdomTransform() const {
+geometry_msgs::msg::TransformStamped Node::getOdomTransform() const {
     return odom_transform_;
 }
-tf::StampedTransform Node::getGroundTruthTransform() const {
+geometry_msgs::msg::TransformStamped Node::getGroundTruthTransform() const {
     return ground_truth_transform_;
 }
-tf::StampedTransform Node::getBase2PointsTransform() const {
+geometry_msgs::msg::TransformStamped Node::getBase2PointsTransform() const {
     return base2points_;
 }
 
@@ -406,9 +406,9 @@ bool Node::getRelativeTransformationTo_ICP_code(const Node* target_node,
 
   gicp_mutex.lock();
 	dgc::gicp::GICPPointSet* gicp_point_set = this->getGICPStructure();
-  ROS_INFO("this'  (%d) Point Set: %d", this->id_, gicp_point_set->Size());
+  RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "this'  (%d) Point Set: %d", this->id_, gicp_point_set->Size());
 	dgc::gicp::GICPPointSet* target_gicp_point_set = target_node->getGICPStructure();
-  ROS_INFO("others (%d) Point Set: %d", target_node->id_, target_gicp_point_set->Size());
+  RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "others (%d) Point Set: %d", target_node->id_, target_gicp_point_set->Size());
   int iterations = gicp_max_iterations;
   if(gicp_point_set->Size() > Node::gicp_min_point_cnt && 
      target_gicp_point_set->Size() > Node::gicp_min_point_cnt)
@@ -416,7 +416,7 @@ bool Node::getRelativeTransformationTo_ICP_code(const Node* target_node,
    iterations = target_gicp_point_set->AlignScan(gicp_point_set, initial, final_trafo, gicp_d_max_);
    GICP2Eigen(final_trafo,transformation);
   } else {
-    ROS_WARN("GICP Point Sets not big enough. Skipping ICP");
+    RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "GICP Point Sets not big enough. Skipping ICP");
   }
   gicp_mutex.unlock();
 
@@ -465,7 +465,7 @@ dgc::gicp::GICPPointSet* Node::getGICPStructure(unsigned int max_count) const
   for (float i=0; i<non_NaN.size(); i+=step ){
     gicp_point_set->AppendPoint(non_NaN[static_cast<unsigned int>(i)]);
   }
-  ROS_INFO("GICP point set size: %i", gicp_point_set->Size() );
+  RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "GICP point set size: %i", gicp_point_set->Size() );
   
   if(gicp_point_set->Size() > Node::gicp_min_point_cnt){
     ScopedTimer s("GICP structure creation");
@@ -479,10 +479,10 @@ dgc::gicp::GICPPointSet* Node::getGICPStructure(unsigned int max_count) const
   }
   else
   {
-    ROS_WARN("GICP point set too small, this node will not be algined with GICP!");
+    RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "GICP point set too small, this node will not be algined with GICP!");
   }
-  //ROS_INFO_STREAM("time for creating the structure: " << ((std::clock()-starttime_gicp*1.0) / (double)CLOCKS_PER_SEC));
-  //ROS_INFO_STREAM("current: " << std::clock() << " " << "start_time: " << starttime_gicp);
+  //RCLCPP_INFO_STREAM(rclcpp::get_logger("rgbdslam"), "time for creating the structure: " << ((std::clock()-starttime_gicp*1.0) / (double)CLOCKS_PER_SEC));
+  //RCLCPP_INFO_STREAM(rclcpp::get_logger("rgbdslam"), "current: " << std::clock() << " " << "start_time: " << starttime_gicp);
 
   gicp_point_set_ = gicp_point_set;
   return gicp_point_set;
@@ -501,7 +501,7 @@ const cv::flann::Index* Node::getFlannIndex() const {
     //KDTreeIndexParams When passing an object of this type the index constructed will 
     //consist of a set of randomized kd-trees which will be searched in parallel.
     flannIndex = new cv::flann::Index(feature_descriptors_, cv::flann::KDTreeIndexParams(4));
-    ROS_DEBUG("Built flannIndex (address %p) for Node %i", flannIndex, this->id_);
+    RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Built flannIndex (address %p) for Node %i", flannIndex, this->id_);
   }
   else if (flannIndex == NULL
       && ParameterServer::instance()->get<std::string> ("matcher_type") == "FLANN" 
@@ -560,7 +560,7 @@ unsigned int Node::featureMatching(const Node* other, std::vector<cv::DMatch>* m
   //using BruteForceMatcher for ORB features
   if (ps->get<std::string> ("matcher_type") != "BRUTEFORCE_OPENCV" && ps->get<std::string> ("feature_extractor_type") == "ORB")
   {
-    ROS_INFO_COND(ps->get<std::string>("matcher_type") == "FLANN", "You specified FLANN with ORB, this is SLOW! Using BRUTEFORCE instead.");
+    if(ps->get<std::string>("matcher_type") == "FLANN") RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "You specified FLANN with ORB, this is SLOW! Using BRUTEFORCE instead.");
     cv::Ptr<cv::DescriptorMatcher> matcher;
     if(ps->get<std::string> ("feature_extractor_type") == "ORB"){
         ScopedTimer s("My bruteforce Search", false, true);
@@ -659,30 +659,30 @@ unsigned int Node::featureMatching(const Node* other, std::vector<cv::DMatch>* m
         }
       }
       
-      ROS_INFO("Feature Matches between Nodes %3d (%4d features) and %3d (%4d features) (features %d to %d of first node):\t%4d. Percentage: %f%%, Avg NN Ratio: %f",
+      RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Feature Matches between Nodes %3d (%4d features) and %3d (%4d features) (features %d to %d of first node):\t%4d. Percentage: %f%%, Avg NN Ratio: %f",
                 this->id_, (int)this->feature_locations_2d_.size(), other->id_, (int)other->feature_locations_2d_.size(), start_feature, num_features, 
                 (int)matches->size(), (100.0*matches->size())/((float)num_features-start_feature), avg_ratio / (num_features-start_feature));
 
     }//for
   }
   else {
-      ROS_FATAL_STREAM("Cannot match features:\nNo valid combination for " <<
+      RCLCPP_FATAL_STREAM(rclcpp::get_logger("rgbdslam"), "Cannot match features:\nNo valid combination for " <<
                        "matcher_type ("           << ps->get<std::string>("matcher_type") << ") and " <<
                        "feature_extractor_type (" << ps->get<std::string>("feature_extractor_type") << ") chosen.");
   }
 
   keepStrongestMatches(ps->get<int>("max_matches"), matches);
 
-  ROS_DEBUG_NAMED("statistics", "count_matrix(%3d, %3d) =  %4d;",
+  RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "count_matrix(%3d, %3d) =  %4d;",
                   this->id_+1, other->id_+1, (int)matches->size());
-  ROS_DEBUG_NAMED("statistics", "dista_matrix(%3d, %3d) =  %f;",
+  RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "dista_matrix(%3d, %3d) =  %f;",
                  this->id_+1, other->id_+1, sum_distances/ (float)matches->size());
-  ROS_DEBUG_NAMED("statistics", "Feature Matches between Nodes %3d (%4d features) and %3d (%4d features):\t%4d",
+  RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Feature Matches between Nodes %3d (%4d features) and %3d (%4d features):\t%4d",
                   this->id_, (int)this->feature_locations_2d_.size(),
                   other->id_, (int)other->feature_locations_2d_.size(),
                   (int)matches->size());
 
-  //ROS_INFO("matches size: %i, rows: %i", (int) matches->size(), feature_descriptors_.rows);
+  //RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "matches size: %i, rows: %i", (int) matches->size(), feature_descriptors_.rows);
 
   //assert(one_nearest_neighbour+two_nearest_neighbours > 0);
   //return static_cast<float>(one_nearest_neighbour) / static_cast<float>(one_nearest_neighbour+two_nearest_neighbours);
@@ -706,14 +706,14 @@ void Node::projectTo3DSiftGPU(std::vector<cv::KeyPoint>& feature_locations_2d,
   size_t max_keyp = ps->get<int>("max_keypoints");
   float x,y, z;//temp point, 
   //principal point and focal lengths:
-  float fxinv = 1./ (ps->get<double>("depth_camera_fx") != 0 ? ps->get<double>("depth_camera_fx") : cam_info->K[0]); //(cloud->width >> 1) - 0.5f;
-  float fyinv = 1./ (ps->get<double>("depth_camera_fy") != 0 ? ps->get<double>("depth_camera_fy") : cam_info->K[4]); //(cloud->width >> 1) - 0.5f;
-  float cx = ps->get<double>("depth_camera_cx") != 0 ? ps->get<double>("depth_camera_cx") : cam_info->K[2]; //(cloud->width >> 1) - 0.5f;
-  float cy = ps->get<double>("depth_camera_cy") != 0 ? ps->get<double>("depth_camera_cy") : cam_info->K[5]; //(cloud->width >> 1) - 0.5f;
+  float fxinv = 1./ (ps->get<double>("depth_camera_fx") != 0 ? ps->get<double>("depth_camera_fx") : cam_info->k[0]); //(cloud->width >> 1) - 0.5f;
+  float fyinv = 1./ (ps->get<double>("depth_camera_fy") != 0 ? ps->get<double>("depth_camera_fy") : cam_info->k[4]); //(cloud->width >> 1) - 0.5f;
+  float cx = ps->get<double>("depth_camera_cx") != 0 ? ps->get<double>("depth_camera_cx") : cam_info->k[2]; //(cloud->width >> 1) - 0.5f;
+  float cy = ps->get<double>("depth_camera_cy") != 0 ? ps->get<double>("depth_camera_cy") : cam_info->k[5]; //(cloud->width >> 1) - 0.5f;
   cv::Point2f p2d;
 
   if(feature_locations_3d.size()){
-    ROS_INFO("There is already 3D Information in the FrameInfo, clearing it");
+    RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "There is already 3D Information in the FrameInfo, clearing it");
     feature_locations_3d.clear();
   }
 
@@ -798,7 +798,7 @@ void Node::projectTo3DSiftGPU(std::vector<cv::KeyPoint>& feature_locations_2d,
   cv::Point2f p2d;
 
   if(feature_locations_3d.size()){
-    ROS_INFO("There is already 3D Information in the FrameInfo, clearing it");
+    RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "There is already 3D Information in the FrameInfo, clearing it");
     feature_locations_3d.clear();
   }
 
@@ -814,7 +814,7 @@ void Node::projectTo3DSiftGPU(std::vector<cv::KeyPoint>& feature_locations_2d,
     // Check for invalid measurements
     if (std::isnan(p3d.z))
     {
-      ROS_DEBUG("Feature %d has been extracted at NaN depth. Using pixel coordinates", i);
+      RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Feature %d has been extracted at NaN depth. Using pixel coordinates", i);
       feature_locations_2d.erase(feature_locations_2d.begin()+i);
       continue;
     }
@@ -863,7 +863,7 @@ void Node::projectTo3D(std::vector<cv::KeyPoint>& feature_locations_2d,
   cv::Point2f p2d;
 
   if(feature_locations_3d.size()){
-    ROS_INFO("There is already 3D Information in the FrameInfo, clearing it");
+    RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "There is already 3D Information in the FrameInfo, clearing it");
     feature_locations_3d.clear();
   }
 
@@ -872,7 +872,7 @@ void Node::projectTo3D(std::vector<cv::KeyPoint>& feature_locations_2d,
     if (p2d.x >= point_cloud->width || p2d.x < 0 ||
         p2d.y >= point_cloud->height || p2d.y < 0 ||
         std::isnan(p2d.x) || std::isnan(p2d.y)){ //TODO: Unclear why points should be outside the image or be NaN
-      ROS_WARN_STREAM("Ignoring invalid keypoint: " << p2d); //Does it happen at all? If not, remove this code block
+      RCLCPP_WARN_STREAM(rclcpp::get_logger("rgbdslam"), "Ignoring invalid keypoint: " << p2d); //Does it happen at all? If not, remove this code block
       feature_locations_2d.erase(feature_locations_2d.begin()+i);
       continue;
     }
@@ -882,7 +882,7 @@ void Node::projectTo3D(std::vector<cv::KeyPoint>& feature_locations_2d,
     // Check for invalid measurements
     if ( (p3d.z > maximum_depth) || std::isnan(p3d.x) || std::isnan(p3d.y) || std::isnan(p3d.z))
     {
-      ROS_DEBUG_NAMED(__FILE__, "Feature %d has been extracted at NaN depth. Omitting", i);
+      RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Feature %d has been extracted at NaN depth. Omitting", i);
       feature_locations_2d.erase(feature_locations_2d.begin()+i);
       continue;
     }
@@ -892,15 +892,15 @@ void Node::projectTo3D(std::vector<cv::KeyPoint>& feature_locations_2d,
     if(feature_locations_3d.size() >= max_keyp) break;
   }
 
-  ROS_INFO("Feature 2d size: %zu, 3D: %zu", feature_locations_2d.size(), feature_locations_3d.size());
+  RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Feature 2d size: %zu, 3D: %zu", feature_locations_2d.size(), feature_locations_3d.size());
   feature_locations_2d.resize(feature_locations_3d.size());
-  ROS_INFO("Feature 2d size: %zu, 3D: %zu", feature_locations_2d.size(), feature_locations_3d.size());
+  RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Feature 2d size: %zu, 3D: %zu", feature_locations_2d.size(), feature_locations_3d.size());
 }
 
 void Node::projectTo3D(std::vector<cv::KeyPoint>& feature_locations_2d,
                        std::vector<Eigen::Vector4f, Eigen::aligned_allocator<Eigen::Vector4f> >& feature_locations_3d,
                        const cv::Mat& depth,
-                       const sensor_msgs::CameraInfoConstPtr& cam_info)
+                       const sensor_msgs::msg::CameraInfo::ConstSharedPtr& cam_info)
 {
   ScopedTimer s(__FUNCTION__);
 
@@ -910,20 +910,20 @@ void Node::projectTo3D(std::vector<cv::KeyPoint>& feature_locations_2d,
   double maximum_depth = ps->get<double>("maximum_depth");
   float x,y,z;//temp point, 
   //principal point and focal lengths:
-  float fxinv = 1./ (ps->get<double>("depth_camera_fx") != 0 ? ps->get<double>("depth_camera_fx") : cam_info->K[0]); //(cloud->width >> 1) - 0.5f;
-  float fyinv = 1./ (ps->get<double>("depth_camera_fy") != 0 ? ps->get<double>("depth_camera_fy") : cam_info->K[4]); //(cloud->width >> 1) - 0.5f;
-  float cx = ps->get<double>("depth_camera_cx") != 0 ? ps->get<double>("depth_camera_cx") : cam_info->K[2]; //(cloud->width >> 1) - 0.5f;
-  float cy = ps->get<double>("depth_camera_cy") != 0 ? ps->get<double>("depth_camera_cy") : cam_info->K[5]; //(cloud->width >> 1) - 0.5f;
+  float fxinv = 1./ (ps->get<double>("depth_camera_fx") != 0 ? ps->get<double>("depth_camera_fx") : cam_info->k[0]); //(cloud->width >> 1) - 0.5f;
+  float fyinv = 1./ (ps->get<double>("depth_camera_fy") != 0 ? ps->get<double>("depth_camera_fy") : cam_info->k[4]); //(cloud->width >> 1) - 0.5f;
+  float cx = ps->get<double>("depth_camera_cx") != 0 ? ps->get<double>("depth_camera_cx") : cam_info->k[2]; //(cloud->width >> 1) - 0.5f;
+  float cy = ps->get<double>("depth_camera_cy") != 0 ? ps->get<double>("depth_camera_cy") : cam_info->k[5]; //(cloud->width >> 1) - 0.5f;
   /*
-  float cx = 325.1;//cam_info->K[2]; //(cloud->width >> 1) - 0.5f;
-  float cy = 249.7;//cam_info->K[5]; //(cloud->height >> 1) - 0.5f;
-  float fxinv = 1.0/521.0;//1.0f / cam_info->K[0]; 
-  float fyinv = 1.0/521.0;//1.0f / cam_info->K[4]; 
+  float cx = 325.1;//cam_info->k[2]; //(cloud->width >> 1) - 0.5f;
+  float cy = 249.7;//cam_info->k[5]; //(cloud->height >> 1) - 0.5f;
+  float fxinv = 1.0/521.0;//1.0f / cam_info->k[0]; 
+  float fyinv = 1.0/521.0;//1.0f / cam_info->k[4]; 
   */
   cv::Point2f p2d;
 
   if(feature_locations_3d.size()){
-    ROS_INFO("There is already 3D Information in the FrameInfo, clearing it");
+    RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "There is already 3D Information in the FrameInfo, clearing it");
     feature_locations_3d.clear();
   }
   bool use_feature_min_depth = ParameterServer::instance()->get<bool>("use_feature_min_depth");
@@ -932,7 +932,7 @@ void Node::projectTo3D(std::vector<cv::KeyPoint>& feature_locations_2d,
     if (p2d.x >= depth.cols || p2d.x < 0 ||
         p2d.y >= depth.rows || p2d.y < 0 ||
         std::isnan(p2d.x) || std::isnan(p2d.y)){ //TODO: Unclear why points should be outside the image or be NaN
-      ROS_WARN_STREAM("Ignoring invalid keypoint: " << p2d); //Does it happen at all? If not, remove this code block
+      RCLCPP_WARN_STREAM(rclcpp::get_logger("rgbdslam"), "Ignoring invalid keypoint: " << p2d); //Does it happen at all? If not, remove this code block
       feature_locations_2d.erase(feature_locations_2d.begin()+i);
       continue;
     }
@@ -942,12 +942,12 @@ void Node::projectTo3D(std::vector<cv::KeyPoint>& feature_locations_2d,
     } else {
       Z = depth.at<float>(round(p2d.y), round(p2d.x)) * depth_scaling;//unfortunately rounding is necessary. Seldomly, casting the floating point coordinates (b/c subpix accuracy) shifted the point. Happend only for ORB, which produces coordinats like 10.9999959
       //printMatrixInfo(depth, "Depth Image");
-      //ROS_INFO("X Y Z: %f %f %f", p2d.x, p2d.y, Z);
+      //RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "X Y Z: %f %f %f", p2d.x, p2d.y, Z);
     }
     // Check for invalid measurements
     if(std::isnan (Z))
     {
-      ROS_DEBUG("Feature %d has been extracted at NaN depth. Omitting", i);
+      RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Feature %d has been extracted at NaN depth. Omitting", i);
       //FIXME Use parameter here to choose whether to use
       feature_locations_2d.erase(feature_locations_2d.begin()+i);
       continue;
@@ -959,9 +959,9 @@ void Node::projectTo3D(std::vector<cv::KeyPoint>& feature_locations_2d,
     if(feature_locations_3d.size() >= max_keyp) break;
   }
 
-  //ROS_INFO("Feature 2d size: %zu, 3D: %zu", feature_locations_2d.size(), feature_locations_3d.size());
+  //RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Feature 2d size: %zu, 3D: %zu", feature_locations_2d.size(), feature_locations_3d.size());
   feature_locations_2d.resize(feature_locations_3d.size());
-  ROS_INFO("Feature 2d size: %zu, 3D: %zu", feature_locations_2d.size(), feature_locations_3d.size());
+  RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Feature 2d size: %zu, 3D: %zu", feature_locations_2d.size(), feature_locations_3d.size());
 }
 
 
@@ -999,8 +999,8 @@ void Node::computeInliersAndError(const std::vector<cv::DMatch> & all_matches,
       continue; //ignore outliers
     }
     if(!(mahal_dist >= 0.0)){
-      ROS_WARN_STREAM("Mahalanobis_ML_Error: "<<mahal_dist);
-      ROS_WARN_STREAM("Transformation for error !>= 0:\n" << transformation4d << "Matches: " << all_matches.size());
+      RCLCPP_WARN_STREAM(rclcpp::get_logger("rgbdslam"), "Mahalanobis_ML_Error: "<<mahal_dist);
+      RCLCPP_WARN_STREAM(rclcpp::get_logger("rgbdslam"), "Transformation for error !>= 0:\n" << transformation4d << "Matches: " << all_matches.size());
       continue;
     }
     mean_error += mahal_dist;
@@ -1010,7 +1010,7 @@ void Node::computeInliersAndError(const std::vector<cv::DMatch> & all_matches,
 
 
   if (inliers.size()<3){ //at least the samples should be inliers
-    ROS_DEBUG("No inliers at all in %d matches!", (int)all_matches.size()); // only warn if this checks for all initial matches
+    RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "No inliers at all in %d matches!", (int)all_matches.size()); // only warn if this checks for all initial matches
     return_mean_error = 1e9;
   } else {
     mean_error /= inliers.size();
@@ -1034,7 +1034,7 @@ std::vector<cv::DMatch> sample_matches_prefer_by_distance(unsigned int sample_si
       int id2 = rand() % matches_with_depth.size();
       if(id1 > id2) id1 = id2; //use smaller one => increases chance for lower id
       sampled_ids.insert(id1);
-      if(++safety_net > 10000){ ROS_ERROR("Infinite Sampling"); break; } 
+      if(++safety_net > 10000){ RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "Infinite Sampling"); break; } 
     }
 
     //Given the ids, construct the resulting vector
@@ -1057,7 +1057,7 @@ std::vector<cv::DMatch> sample_matches(unsigned int sample_size, std::vector<cv:
     while(sampled_ids.size() < sample_size && matches_with_depth.size() >= sample_size){
       //generate a set of samples. Using a set solves the problem of drawing a sample more than once
       sampled_ids.insert(rand() % matches_with_depth.size());
-      if(++safety_net > 10000){ ROS_ERROR("Infinite Sampling"); break; } 
+      if(++safety_net > 10000){ RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "Infinite Sampling"); break; } 
     }
 
     //Given the ids, construct the resulting vector
@@ -1085,7 +1085,7 @@ bool Node::getRelativeTransformationTo(const Node* earlier_node,
   std::stringstream nodesstringstream; nodesstringstream << "Nodes " << (this->id_) << "<->" << (earlier_node->id_);
   std::string nodesstring = nodesstringstream.str();
   if(initial_matches->size() <= (unsigned int) ParameterServer::instance()->get<int>("min_matches")){
-    ROS_INFO("%s: Only %d feature matches between %d and %d (minimal: %i)",nodesstring.c_str(), (int)initial_matches->size() , this->id_, earlier_node->id_, ParameterServer::instance()->get<int>("min_matches"));
+    RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "%s: Only %d feature matches between %d and %d (minimal: %i)",nodesstring.c_str(), (int)initial_matches->size() , this->id_, earlier_node->id_, ParameterServer::instance()->get<int>("min_matches"));
     return false;
   }
 
@@ -1094,7 +1094,7 @@ bool Node::getRelativeTransformationTo(const Node* earlier_node,
   unsigned int min_inlier_threshold = (unsigned int) ParameterServer::instance()->get<int>("min_matches");
   if(min_inlier_threshold > 0.75 * initial_matches->size()){
     //FIXME: Evaluate whether beneficial
-    ROS_INFO("Lowering min_inlier_threshold from %d to %d, because there are only %d matches to begin with", min_inlier_threshold, (int) (0.75 * initial_matches->size()), (int)initial_matches->size());
+    RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Lowering min_inlier_threshold from %d to %d, because there are only %d matches to begin with", min_inlier_threshold, (int) (0.75 * initial_matches->size()), (int)initial_matches->size());
     min_inlier_threshold = 0.75 * initial_matches->size();
   }
 
@@ -1152,7 +1152,7 @@ bool Node::getRelativeTransformationTo(const Node* earlier_node,
                                inlier, inlier_error, max_dist_m*max_dist_m); 
         
         if(inlier.size() < min_inlier_threshold || inlier_error > max_dist_m){
-          ROS_DEBUG("Skipped iteration: inliers: %i (min %i), inlier_error: %.2f (max %.2f)", (int)inlier.size(), (int) min_inlier_threshold,  inlier_error*100, max_dist_m*100);
+          RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Skipped iteration: inliers: %i (min %i), inlier_error: %.2f (max %.2f)", (int)inlier.size(), (int) min_inlier_threshold,  inlier_error*100, max_dist_m*100);
           break; //hopeless case
         }
 
@@ -1170,7 +1170,7 @@ bool Node::getRelativeTransformationTo(const Node* earlier_node,
     //Successful Iteration?
     if(refined_matches.size() > 0){ //Valid?
         valid_iterations++;
-        ROS_DEBUG("Valid iteration: inliers/matches: %lu/%lu (min %u), refined error: %.2f (max %.2f), global error: %.2f", 
+        RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Valid iteration: inliers/matches: %lu/%lu (min %u), refined error: %.2f (max %.2f), global error: %.2f", 
                 refined_matches.size(), matches.size(), min_inlier_threshold,  refined_error, max_dist_m, rmse);
 
         //Acceptable && superior to previous iterations?
@@ -1178,7 +1178,7 @@ bool Node::getRelativeTransformationTo(const Node* earlier_node,
             refined_matches.size() >= matches.size() && 
             refined_matches.size() >= min_inlier_threshold)
         {
-          ROS_DEBUG("%s: Improvment in iteration %d: inliers: %i (min %i), inlier_error: %.2f (max %.2f)",nodesstring.c_str(), real_iterations, (int)refined_matches.size(), (int) min_inlier_threshold,  refined_error, max_dist_m);
+          RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "%s: Improvment in iteration %d: inliers: %i (min %i), inlier_error: %.2f (max %.2f)",nodesstring.c_str(), real_iterations, (int)refined_matches.size(), (int) min_inlier_threshold,  refined_error, max_dist_m);
           rmse = refined_error;
           resulting_transformation = refined_transformation;
           matches.assign(refined_matches.begin(), refined_matches.end());
@@ -1192,7 +1192,7 @@ bool Node::getRelativeTransformationTo(const Node* earlier_node,
   if(valid_iterations == 0) // maybe no depth. Try identity?
   { 
     //IDENTITYTEST
-    ROS_INFO("Last Resort: Trying identity as hypothesis");
+    RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Last Resort: Trying identity as hypothesis");
     //1 ransac iteration with identity
     Eigen::Matrix4f transformation = Eigen::Matrix4f::Identity();//hypothesis
     std::vector<cv::DMatch> inlier; //result
@@ -1210,12 +1210,12 @@ bool Node::getRelativeTransformationTo(const Node* earlier_node,
       matches.assign(inlier.begin(), inlier.end());
       rmse = inlier_error;
       valid_iterations++;
-      ROS_INFO("No-Motion guess for %i<->%i: inliers: %i (min %i), inlier_error: %.2f (max %.2f)", this->id_, earlier_node->id_, (int)matches.size(), (int) min_inlier_threshold,  rmse, max_dist_m);
+      RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "No-Motion guess for %i<->%i: inliers: %i (min %i), inlier_error: %.2f (max %.2f)", this->id_, earlier_node->id_, (int)matches.size(), (int) min_inlier_threshold,  rmse, max_dist_m);
     }
   } //END IDENTITY AS GUESS
-  ROS_INFO("%i good iterations (from %i), inlier pct %i, inlier cnt: %i, error (MHD): %.2f",valid_iterations, ransac_iterations, (int) (matches.size()*1.0/initial_matches->size()*100),(int) matches.size(),rmse);
+  RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "%i good iterations (from %i), inlier pct %i, inlier cnt: %i, error (MHD): %.2f",valid_iterations, ransac_iterations, (int) (matches.size()*1.0/initial_matches->size()*100),(int) matches.size(),rmse);
   
-  //ROS_INFO_STREAM("Transformation estimated:\n" << resulting_transformation);
+  //RCLCPP_INFO_STREAM(rclcpp::get_logger("rgbdslam"), "Transformation estimated:\n" << resulting_transformation);
   
 
 
@@ -1236,7 +1236,7 @@ bool Node::getRelativeTransformationTo(const Node* earlier_node,
                            matches.size(), //minimum to reach
                            inlier,inlier_error, //Output!
                            max_dist_m*max_dist_m); 
-    ROS_INFO_STREAM(nodesstring << ": g2o transformation estimated to Node " << earlier_node->id_ << ":\n" << transformation);
+    RCLCPP_INFO_STREAM(rclcpp::get_logger("rgbdslam"), nodesstring << ": g2o transformation estimated to Node " << earlier_node->id_ << ":\n" << transformation);
     //superior in inliers or equal inliers and better rmse?
     if (inlier.size() >= matches.size() || inlier.size() >= min_inlier_threshold && inlier_error < rmse) {
       //if More inliers -> Refine with them included
@@ -1249,28 +1249,28 @@ bool Node::getRelativeTransformationTo(const Node* earlier_node,
                                inlier.size(), //minimum to reach
                                inlier,inlier_error, max_dist_m*max_dist_m); 
       }
-      ROS_INFO("G2o optimization result for %i<->%i: inliers: %i (min %i), inlier_error: %.2f (max %.2f)", this->id_, earlier_node->id_, (int)inlier.size(), (int) min_inlier_threshold,  inlier_error, max_dist_m);
+      RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "G2o optimization result for %i<->%i: inliers: %i (min %i), inlier_error: %.2f (max %.2f)", this->id_, earlier_node->id_, (int)inlier.size(), (int) min_inlier_threshold,  inlier_error, max_dist_m);
       //Again superier? Then use the new result
       if (inlier.size() >= matches.size()) 
       {
-        ROS_INFO_STREAM("Refined transformation estimate" << earlier_node->id_ << ":\n" << transformation);
+        RCLCPP_INFO_STREAM(rclcpp::get_logger("rgbdslam"), "Refined transformation estimate" << earlier_node->id_ << ":\n" << transformation);
         assert(inlier_error>=0);
         resulting_transformation = transformation;
         matches.assign(inlier.begin(), inlier.end());
         rmse = inlier_error;
         valid_iterations++;
-        ROS_INFO("G2o refinement optimization result for %i<->%i: inliers: %i (min %i), inlier_error: %.2f (max %.2f)", this->id_, earlier_node->id_, (int)matches.size(), (int) min_inlier_threshold,  rmse, max_dist_m);
+        RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "G2o refinement optimization result for %i<->%i: inliers: %i (min %i), inlier_error: %.2f (max %.2f)", this->id_, earlier_node->id_, (int)matches.size(), (int) min_inlier_threshold,  rmse, max_dist_m);
       }
     }
     else {
-      ROS_INFO("G2O optimization of RANSAC for %s rejected: G2O inliers: %i (min %i), inlier_error: %.2f (max %.2f) RANSAC inls: %i (min %i), inlier_error: %.2f", nodesstring.c_str(), (int)inlier.size(), (int) min_inlier_threshold,  inlier_error, max_dist_m, (int)matches.size(), (int) min_inlier_threshold,  rmse);
+      RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "G2O optimization of RANSAC for %s rejected: G2O inliers: %i (min %i), inlier_error: %.2f (max %.2f) RANSAC inls: %i (min %i), inlier_error: %.2f", nodesstring.c_str(), (int)inlier.size(), (int) min_inlier_threshold,  inlier_error, max_dist_m, (int)matches.size(), (int) min_inlier_threshold,  rmse);
     }
   }
   
 
 
-  ROS_INFO("%s: %i good iterations (from %i), inlier pct %i, inlier cnt: %i, error (MHD): %.2f",nodesstring.c_str(), valid_iterations, ransac_iterations, (int) (matches.size()*1.0/initial_matches->size()*100),(int) matches.size(),rmse);
-  // ROS_INFO("best overall: inlier: %i, error: %.2f",best_inlier_invalid, best_error_invalid*100);
+  RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "%s: %i good iterations (from %i), inlier pct %i, inlier cnt: %i, error (MHD): %.2f",nodesstring.c_str(), valid_iterations, ransac_iterations, (int) (matches.size()*1.0/initial_matches->size()*100),(int) matches.size(),rmse);
+  // RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "best overall: inlier: %i, error: %.2f",best_inlier_invalid, best_error_invalid*100);
 
   bool enough_absolute = matches.size() >= min_inlier_threshold;
   return enough_absolute;
@@ -1315,9 +1315,9 @@ MatchingResult Node::matchNodePair(const Node* older_node)
     this->featureMatching(older_node, &mr.all_matches); 
 
     double ransac_quality = 0;
-    ROS_DEBUG_NAMED(__FILE__, "found %i inital matches",(int) mr.all_matches.size());
+    RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "found %i inital matches",(int) mr.all_matches.size());
     if (mr.all_matches.size() < min_matches){
-        ROS_INFO("Too few inliers between %i and %i for RANSAC method. Only %i correspondences to begin with.",
+        RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Too few inliers between %i and %i for RANSAC method. Only %i correspondences to begin with.",
                  older_node->id_,this->id_,(int)mr.all_matches.size());
     } 
     else {//All good for feature based transformation estimation
@@ -1344,14 +1344,14 @@ MatchingResult Node::matchNodePair(const Node* older_node)
             found_transformation = true;
           }
 
-          ROS_INFO("RANSAC found a %s transformation with %d inliers matches with average ratio %f", found_transformation? "valid" : "invalid", (int) mr.inlier_matches.size(), nn_ratio);
+          RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "RANSAC found a %s transformation with %d inliers matches with average ratio %f", found_transformation? "valid" : "invalid", (int) mr.inlier_matches.size(), nn_ratio);
 
         } else {
           for(unsigned int i = 0; i < mr.all_matches.size(); i++){
             nn_ratio += mr.all_matches[i].distance;
           }
           nn_ratio /= mr.all_matches.size();
-          ROS_INFO("RANSAC found no valid trafo, but had initially %d feature matches with average ratio %f",(int) mr.all_matches.size(), nn_ratio);
+          RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "RANSAC found no valid trafo, but had initially %d feature matches with average ratio %f",(int) mr.all_matches.size(), nn_ratio);
 
 #ifdef USE_PCL_ICP
           if(((int)this->id_ - (int)older_node->id_) <= 1){ //Apply icp only for adjacent frames, as the initial guess needs to be in the global minimum
@@ -1366,7 +1366,7 @@ MatchingResult Node::matchNodePair(const Node* older_node)
             //double icp_quality;
             found_transformation = true; //observation_criterion_met(mr.inlier_points, mr.outlier_points, mr.occluded_points + mr.inlier_points + mr.outlier_points, icp_quality);
             if(found_transformation){
-              ROS_ERROR("Found trafo via icp");
+              RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "Found trafo via icp");
               mr.final_trafo = mr.icp_trafo;
               mr.edge.id1 = older_node->id_;//and we have a valid transformation
               mr.edge.id2 = this->id_; //since there are enough matching features,
@@ -1385,12 +1385,12 @@ MatchingResult Node::matchNodePair(const Node* older_node)
             || found_transformation) //Apply icp only for adjacent frames, as the initial guess needs to be in the global minimum
            //|| (!found_transformation && initial_node_matches_ == 0)) //no matches were found, and frames are not too far apart => identity is a good initial guess.
         {
-            ROS_INFO("Applying GICP for Transformation between Nodes %d and %d",this->id_ , older_node->id_);
+            RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Applying GICP for Transformation between Nodes %d and %d",this->id_ , older_node->id_);
             MatchingResult mr_icp;
             if(getRelativeTransformationTo_ICP_code(older_node,mr_icp.icp_trafo, mr.ransac_trafo) && //converged
                !((mr_icp.icp_trafo.array() != mr_icp.icp_trafo.array()).any())) //No NaNs
             {
-                ROS_INFO("GICP for Nodes %u and %u Successful", this->id_, older_node->id_);
+                RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "GICP for Nodes %u and %u Successful", this->id_, older_node->id_);
                 double icp_quality;
 
                 bool no_obs_test = (ParameterServer::instance()->get<double>("observability_threshold") < 0);
@@ -1413,7 +1413,7 @@ MatchingResult Node::matchNodePair(const Node* older_node)
 #endif  
 
     if(found_transformation) {
-        ROS_INFO("Returning Valid Edge");
+        RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Returning Valid Edge");
         ++initial_node_matches_; //trafo is accepted
     }
     else {
@@ -1422,7 +1422,7 @@ MatchingResult Node::matchNodePair(const Node* older_node)
     }
   }
   catch (std::exception e){
-    ROS_ERROR("Caught Exception in comparison of Nodes %i and %i: %s", this->id_, older_node->id_, e.what());
+    RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "Caught Exception in comparison of Nodes %i and %i: %s", this->id_, older_node->id_, e.what());
   }
 
   return mr;
@@ -1430,7 +1430,7 @@ MatchingResult Node::matchNodePair(const Node* older_node)
 
 void Node::clearFeatureInformation(){
   //clear feature info, by swapping data with empty vector (so mem really gets freed)
-  ROS_INFO("Deleting feature information of Node %i", this->id_);
+  RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Deleting feature information of Node %i", this->id_);
 	std::vector<Eigen::Vector4f, Eigen::aligned_allocator<Eigen::Vector4f> > f_l_3d;  
   f_l_3d.swap(feature_locations_3d_);
 	std::vector<cv::KeyPoint> f_l_2d; 
@@ -1447,49 +1447,49 @@ void Node::addPointCloud(pointcloud_type::Ptr new_pc){
 }
 void Node::reducePointCloud(double vfs){
   if(vfs > 0.0){
-    ROS_INFO("Reducing points (%d) of Node %d", (int)pc_col->size(), this->id_);
+    RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Reducing points (%d) of Node %d", (int)pc_col->size(), this->id_);
     pcl::VoxelGrid<point_type> sor;
     sor.setLeafSize(vfs,vfs,vfs);
-    pointcloud_type::ConstPtr const_cloud_ptr = boost::make_shared<pointcloud_type> (*pc_col);                                                                 
+    pointcloud_type::ConstPtr const_cloud_ptr = std::make_shared<pointcloud_type> (*pc_col);                                                                 
     sor.setInputCloud (const_cloud_ptr);
     sor.filter (*pc_col);
-    ROS_INFO("Reduced points of Node %d to %d", this->id_, (int)pc_col->size());
+    RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Reduced points of Node %d to %d", this->id_, (int)pc_col->size());
   } else {
-    ROS_WARN("Point Clouds can't be reduced because of invalid voxelfilter_size");
+    RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Point Clouds can't be reduced because of invalid voxelfilter_size");
   }
 }
 long Node::getMemoryFootprint(bool write_to_log) const
 {
   size_t size = 0, tmp = 0;
   tmp = sizeof(Node);
-  ROS_INFO_COND(write_to_log, "Base Size of Node Class: %zu bytes", tmp); 
+  if(write_to_log) RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Base Size of Node Class: %zu bytes", tmp); 
   size += tmp;
 
   tmp = feature_descriptors_.step * feature_descriptors_.rows;  
-  ROS_INFO_COND(write_to_log, "Descriptor Information: %zu bytes", tmp);
+  if(write_to_log) RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Descriptor Information: %zu bytes", tmp);
   size += tmp;
 
   tmp = siftgpu_descriptors.size() * sizeof(float);
-  ROS_INFO_COND(write_to_log, "SIFTGPU Descriptor Information: %zu bytes", tmp);
+  if(write_to_log) RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "SIFTGPU Descriptor Information: %zu bytes", tmp);
   size += tmp;
 
   tmp = feature_locations_2d_.size() * sizeof(cv::KeyPoint);
-  ROS_INFO_COND(write_to_log, "Feature 2D Location Information: %zu bytes", tmp);
+  if(write_to_log) RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Feature 2D Location Information: %zu bytes", tmp);
   size += tmp;
 
   tmp = feature_locations_3d_.size() * sizeof(Eigen::Vector4f);
-  ROS_INFO_COND(write_to_log, "Feature 3D Location Information: %zu bytes", tmp);
+  if(write_to_log) RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Feature 3D Location Information: %zu bytes", tmp);
   size += tmp;
 
   tmp = pc_col->size() * sizeof(point_type);
-  ROS_INFO_COND(write_to_log, "Point Cloud: %zu bytes", tmp);
+  if(write_to_log) RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Point Cloud: %zu bytes", tmp);
   size += tmp;
-  ROS_INFO_COND(write_to_log, "Rough Summary: %zu Kbytes", size/1024);
-  ROS_WARN("Rough Summary: %zu Kbytes", size/1024);
+  if(write_to_log) RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Rough Summary: %zu Kbytes", size/1024);
+  RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Rough Summary: %zu Kbytes", size/1024);
   return size;
 }
 void Node::clearPointCloud(){
-    ROS_INFO("Deleting points of Node %i", this->id_);
+    RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Deleting points of Node %i", this->id_);
     //clear only points, by swapping data with empty vector (so mem really gets freed)
     pc_col->width = 0;
     pc_col->height = 0;
@@ -1500,7 +1500,7 @@ void Node::clearPointCloud(){
 /*TODO use this to discount features at depth jumps (or duplicate them -> sensed position + minimum position
 void Node::computeKeypointDepthStats(const cv::Mat& depth_img, const std::vector<cv::KeyPoint> keypoints)
 {
-    ROS_INFO("Computing Keypoint Depth Statistics");
+    RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Computing Keypoint Depth Statistics");
     BOOST_FOREACH(cv::KeyPoint kp, keypoints)
     { 
       int radius = kp.size/2;
@@ -1508,7 +1508,7 @@ void Node::computeKeypointDepthStats(const cv::Mat& depth_img, const std::vector
       int top  = kp.pt.y-radius;
       double nearest=0.0, farthest=0.0;
       cv::Mat keypoint_neighbourhood(depth_img, cv::Rect(left, top, (int)kp.size, (int)kp.size));
-      ROS_DEBUG("Nearest: %f, Farthest: %f", nearest, farthest);
+      RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Nearest: %f, Farthest: %f", nearest, farthest);
       if(isnan(nearest)) nearest = 1.0;
       if(isnan(farthest)) farthest = 10.0;
       cv::minMaxLoc(keypoint_neighbourhood, &nearest, &farthest);
@@ -1527,7 +1527,7 @@ void pairwiseObservationLikelihood(const Node* newer_node, const Node* older_nod
         {
           unsigned int inlier_pts = 0, outlier_pts = 0, occluded_pts = 0, all_pts = 0;
           observationLikelihood(mr.final_trafo, newer_node->pc_col, older_node->pc_col, older_node->getCamInfo(), likelihood, confidence, inlier_pts, outlier_pts, occluded_pts, all_pts) ;
-          ROS_INFO("Observation Likelihood: %d projected to %d: good_point_ratio: %d/%d: %g, occluded points: %d", newer_node->id_, older_node->id_, inlier_pts, inlier_pts+outlier_pts, ((float)inlier_pts)/(inlier_pts+outlier_pts), occluded_pts);
+          RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Observation Likelihood: %d projected to %d: good_point_ratio: %d/%d: %g, occluded points: %d", newer_node->id_, older_node->id_, inlier_pts, inlier_pts+outlier_pts, ((float)inlier_pts)/(inlier_pts+outlier_pts), occluded_pts);
           //rejectionSignificance(mr.final_trafo, newer_node->pc_col, older_node->pc_col);
           inlier_points += inlier_pts;
           outlier_points += outlier_pts;
@@ -1539,7 +1539,7 @@ void pairwiseObservationLikelihood(const Node* newer_node, const Node* older_nod
         {
           unsigned int inlier_pts = 0, outlier_pts = 0, occluded_pts = 0, all_pts = 0;
           observationLikelihood(mr.final_trafo.inverse(), older_node->pc_col, newer_node->pc_col, newer_node->getCamInfo(), likelihood, confidence, inlier_pts, outlier_pts, occluded_pts, all_pts) ;
-          ROS_INFO("Observation Likelihood: %d projected to %d: good_point_ratio: %d/%d: %g, occluded points: %d", older_node->id_, newer_node->id_, inlier_pts, inlier_pts+outlier_pts, ((float)inlier_pts)/(inlier_pts+outlier_pts), occluded_pts);
+          RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Observation Likelihood: %d projected to %d: good_point_ratio: %d/%d: %g, occluded points: %d", older_node->id_, newer_node->id_, inlier_pts, inlier_pts+outlier_pts, ((float)inlier_pts)/(inlier_pts+outlier_pts), occluded_pts);
           //rejectionSignificance(mr.final_trafo, newer_node->pc_col, older_node->pc_col);
           inlier_points += inlier_pts;
           outlier_points += outlier_pts;
@@ -1559,7 +1559,7 @@ void squareroot_descriptor_space(cv::Mat& descriptors)
   // Compute sums for L1 Norm
   cv::Mat sums_vec;
   descriptors = cv::abs(descriptors); //otherwise we draw sqrt of negative vals
-  cv::reduce(descriptors, sums_vec, 1 /*sum over columns*/, CV_REDUCE_SUM, CV_32FC1);
+  cv::reduce(descriptors, sums_vec, 1 /*sum over columns*/, cv::REDUCE_SUM, CV_32FC1);
   for(unsigned int row = 0; row < descriptors.rows; row++){
     if(sums_vec.at<float>(row) == 0) continue; //Do not normalize norm-zero vectors
     int offset = row*descriptors.cols;
@@ -1590,7 +1590,7 @@ void copy_filter_cloud (const Eigen::Vector3f& center, float radius, const Node*
       clone->pc_col->push_back(p);
     }
   }
-  ROS_INFO("Copied %zu/%zu points to Node clone", clone->pc_col->size(), old_node->pc_col->size());
+  RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Copied %zu/%zu points to Node clone", clone->pc_col->size(), old_node->pc_col->size());
 }
 
 void copy_filter_features (const Eigen::Vector3f& center, float radius, const Node* old_node, Node* clone)
@@ -1598,17 +1598,17 @@ void copy_filter_features (const Eigen::Vector3f& center, float radius, const No
   assert(old_node->feature_locations_3d_.size() == old_node->feature_locations_2d_.size());
   float sq_radius = radius*radius;
 
-  ROS_DEBUG_STREAM("Center: " << center);
+  RCLCPP_DEBUG_STREAM(rclcpp::get_logger("rgbdslam"), "Center: " << center);
   //Determine which features qualify
   std::list<size_t> featuresToCopy;
   for(size_t i = 0; i < old_node->feature_locations_3d_.size(); i++){
     float sq_distance = (old_node->feature_locations_3d_.at(i).head<3>() - center).squaredNorm();
-    ROS_DEBUG("Sq. distance of feature %zu: %f/%f", i, sq_distance, sq_radius);
+    RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Sq. distance of feature %zu: %f/%f", i, sq_distance, sq_radius);
     if(sq_distance <= sq_radius){
       featuresToCopy.push_back(i);
     }
   }
-  ROS_INFO("Copying %zu/%zu features to Node clone", featuresToCopy.size(), old_node->feature_locations_3d_.size());
+  RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Copying %zu/%zu features to Node clone", featuresToCopy.size(), old_node->feature_locations_3d_.size());
 
   //Copy qualified features
   size_t size = featuresToCopy.size();

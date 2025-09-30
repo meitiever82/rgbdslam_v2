@@ -27,7 +27,7 @@ void filterCloud(const pointcloud_type& cloud_in, pointcloud_type& cloud_out, in
     if (!isnan(cloud_in.points.at(i).z)) 
       non_nan_indices.push_back(i);
   }
-  ROS_INFO("Nonnans in cloud: %zu", non_nan_indices.size());
+  RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Nonnans in cloud: %zu", non_nan_indices.size());
 
 
   cloud_out.reserve(desired_size+1); //just against off-by-one error
@@ -40,7 +40,7 @@ void filterCloud(const pointcloud_type& cloud_in, pointcloud_type& cloud_out, in
   cloud_out.width=cloud_out.size();
   cloud_out.height=1;
   cloud_out.is_dense=true;
-  ROS_INFO("Subsampled cloud to: %zu", cloud_out.size());
+  RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Subsampled cloud to: %zu", cloud_out.size());
   
 }
 
@@ -53,7 +53,7 @@ Eigen::Matrix4f icpAlignment(pointcloud_type::Ptr cloud_1, pointcloud_type::Ptr 
   } else if (icp_method == "icp_nl"){
     icp = new pcl::IterativeClosestPointNonLinear<point_type, point_type>();
   } else{
-    ROS_WARN("Unknown icp method \"%s\". Using regular icp", icp_method.c_str());
+    RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Unknown icp method \"%s\". Using regular icp", icp_method.c_str());
     icp = new pcl::IterativeClosestPoint<point_type, point_type>();
   }
 

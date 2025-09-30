@@ -15,13 +15,13 @@
  */
 
 //(For ARM Hardware)
-#ifndef DUMMYGLVIEWER 
+#ifndef DUMMYGLVIEWER
 
-#include "ros/ros.h"
+#include <rclcpp/rclcpp.hpp>
 #include <QtGui>
 #include <QtOpenGL>
 #include <QThread>
-#include <GL/glut.h>
+#include <GL/glu.h>  // for gluPerspective and gluUnProject
 #include "boost/foreach.hpp"
 #include <cmath>
 #include <QApplication>
@@ -83,7 +83,7 @@ inline void setGLColor(const PointType& p){
         case 13: r = 128; g = 255; b = 128; ROS_INFO_COND(p.segment != previous_segment, "%d is greenish   ", p.segment); break;//greenish         
         case 14: r = 128; g = 128; b = 255; ROS_INFO_COND(p.segment != previous_segment, "%d is blueish    ", p.segment); break;//blueish         
         case 15: r = 255; g = 255; b = 255; ROS_INFO_COND(p.segment != previous_segment, "%d is white      ", p.segment); break;//white         
-        default: ROS_ERROR("Impossible value %d", p.segment % 8);
+        default: RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "Impossible value %d", p.segment % 8);
       }
       previous_segment = p.segment;
     }
@@ -126,7 +126,7 @@ GLViewer::GLViewer(QWidget *parent)
     this->initialPosition();
     this->format().setSwapInterval(0);
     bg_col_[0] = bg_col_[1] = bg_col_[2] = bg_col_[3] = 0.01;//almost black background (almost, so that the see-through rendering bug on my pc doesn't occur
-    ROS_DEBUG_COND(!this->format().stereo(), "Stereo not supported");
+    if(!this->format().stereo()) RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Stereo not supported");
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding); //can make good use of more space
     viewpoint_tf_.setToIdentity();
     //this->renderText(0,0,0, "RGBDSLAMv2", QFont("Monospace", 14));
@@ -291,7 +291,7 @@ void GLViewer::makeCurrent(){
 void GLViewer::paintGL() {
     if(!this->isVisible()) return;
     ScopedTimer s(__FUNCTION__);
-    //ROS_INFO("This is paint-thread %d", (unsigned int)QThread::currentThreadId());
+    //RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "This is paint-thread %d", (unsigned long)QThread::currentThreadId());
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     glPointSize(ParameterServer::instance()->get<double>("gl_point_size"));
     if(stereo_){
@@ -380,7 +380,7 @@ void GLViewer::drawClouds(float xshift) {
     }
     if(show_poses_) drawAxes(0.5);//Show origin as big axis
 
-    ROS_DEBUG("Drawing %i PointClouds", cloud_list_indices.size());
+    RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Drawing %i PointClouds", cloud_list_indices.size());
     int step = 1;
     if(button_pressed_ || non_interactive_update_){
       step = std::max(step,(int)fast_rendering_step_); //if dynamic adapted value is larger: use
@@ -398,11 +398,11 @@ void GLViewer::drawClouds(float xshift) {
     {
       int i = 0;
       for(; i < last_cloud - 10; i+=step){
-          ROS_DEBUG("Drawing %d. PointCloud", i);
+          RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Drawing %d. PointCloud", i);
           drawOneCloud(i);
       }
       for(int j = std::max(last_cloud - 10, 0); j < last_cloud; j++){
-          ROS_DEBUG("Drawing %d. PointCloud.", j);
+          RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Drawing %d. PointCloud.", j);
           drawOneCloud(j);
       }
 
@@ -679,19 +679,19 @@ void GLViewer::mouseMoveEvent(QMouseEvent *event) {//TODO: consolidate setRotati
 }
 
 void GLViewer::updateTransforms(QList<QMatrix4x4>* transforms){
-    ROS_WARN_COND(transforms->size() < cloud_matrices->size(), "Got less transforms than before!");
+    if(transforms->size() < cloud_matrices->size()) RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Got less transforms than before!");
     // This doesn't deep copy, but should work, as qlist maintains a reference count 
     //FIXME: This should be replaced by a mutex'ed delete. Requires also to mutex all the read accesses
     QList<QMatrix4x4>* cloud_matrices_tmp = cloud_matrices;
     cloud_matrices = transforms; 
-    ROS_DEBUG("New Cloud matrices size: %d", cloud_matrices->size());
+    RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "New Cloud matrices size: %d", cloud_matrices->size());
     //clearAndUpdate();
     //FIXME: This should be replaced by a mutex'ed delete. Requires also to mutex all the read accesses
     delete cloud_matrices_tmp;
 }
 
 void GLViewer::addPointCloud(pointcloud_type * pc, QMatrix4x4 transform){
-    ROS_DEBUG("pc pointer in addPointCloud: %p (this is %p in thread %d)", pc, this, (unsigned int)QThread::currentThreadId());
+    RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "pc pointer in addPointCloud: %p (this is %p in thread %d)", pc, this, (unsigned long)QThread::currentThreadId());
     ParameterServer* ps = ParameterServer::instance();
     std::string display_type = ps->get<std::string>("cloud_display_type");
     if(!pc->isOrganized() || ps->get<double>("squared_meshing_threshold") < 0){
@@ -716,12 +716,12 @@ void GLViewer::addPointCloud(pointcloud_type * pc, QMatrix4x4 transform){
     clearAndUpdate();
     if(s.elapsed() > 0.05) { //Try to maintain high speed rendering if button is pressed
       fast_rendering_step_++;
-      ROS_INFO("Increased renderer skipto every %d.", fast_rendering_step_);
+      RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Increased renderer skipto every %d.", fast_rendering_step_);
     } else if(s.elapsed() < 0.01 && fast_rendering_step_ > 1) { //Try to maintain high rendering quality, if fast enough 
       fast_rendering_step_--;
-      ROS_INFO("Decreased renderer skip to every %d.", fast_rendering_step_);
+      RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Decreased renderer skip to every %d.", fast_rendering_step_);
     } else 
-      ROS_INFO("No change to renderer skip (%d).", fast_rendering_step_);
+      RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "No change to renderer skip (%d).", fast_rendering_step_);
     non_interactive_update_ = false;
     //QApplication::processEvents(QEventLoop::ExcludeSocketNotifiers);
     /*
@@ -737,10 +737,10 @@ void GLViewer::addPointCloud(pointcloud_type * pc, QMatrix4x4 transform){
 void GLViewer::addFeatures(const std::vector<Eigen::Vector4f, Eigen::aligned_allocator<Eigen::Vector4f> >* feature_locations_3d)
 {
     ScopedTimer s(__FUNCTION__);
-    ROS_DEBUG("Making GL list from feature points");
+    RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Making GL list from feature points");
     GLuint feature_list_index = glGenLists(1);
     if(!feature_list_index) {
-        ROS_ERROR("No display list could be created");
+        RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "No display list could be created");
         return;
     }
     glNewList(feature_list_index, GL_COMPILE);
@@ -775,10 +775,10 @@ inline float squaredEuclideanDistance(point_type p1, point_type p2){
 
 void GLViewer::pointCloud2GLStrip(pointcloud_type * pc){
     ScopedTimer s(__FUNCTION__);
-    ROS_DEBUG("Making GL list from point-cloud pointer %p in thread %d", pc, (unsigned int)QThread::currentThreadId());
+    RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Making GL list from point-cloud pointer %p in thread %d", pc, (unsigned long)QThread::currentThreadId());
     GLuint cloud_list_index = glGenLists(1);
     if(!cloud_list_index) {
-        ROS_ERROR("No display list could be created");
+        RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "No display list could be created");
         return;
     }
     const float mesh_thresh = ParameterServer::instance()->get<double>("squared_meshing_threshold");
@@ -896,7 +896,7 @@ void GLViewer::pointCloud2GLStrip(pointcloud_type * pc){
         if(strip_on) glEnd();
         strip_on = false;
     }
-    ROS_DEBUG("Compiled pointcloud into list %i",  cloud_list_index);
+    RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Compiled pointcloud into list %i",  cloud_list_index);
     glEndList();
     cloud_list_indices.push_back(cloud_list_index);
     //pointcloud_type pc_empty;
@@ -921,10 +921,10 @@ void GLViewer::deleteLastNode(){
 ///Draw ellipsoids instead of points, that represent the depth std deviation of each point
 void GLViewer::pointCloud2GLEllipsoids(pointcloud_type * pc){
     ScopedTimer s(__FUNCTION__);
-    ROS_DEBUG("Making GL list from point-cloud pointer %p in thread %d", pc, (unsigned int)QThread::currentThreadId());
+    RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Making GL list from point-cloud pointer %p in thread %d", pc, (unsigned long)QThread::currentThreadId());
     GLuint cloud_list_index = glGenLists(1);
     if(!cloud_list_index) {
-        ROS_ERROR("No display list could be created");
+        RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "No display list could be created");
         return;
     }
     cloud_list_indices.push_back(cloud_list_index);
@@ -948,16 +948,16 @@ void GLViewer::pointCloud2GLEllipsoids(pointcloud_type * pc){
         }
     }
     glEnd();
-    ROS_DEBUG("Compiled pointcloud into list %i",  cloud_list_index);
+    RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Compiled pointcloud into list %i",  cloud_list_index);
     glEndList();
 }
 
 void GLViewer::pointCloud2GLPoints(pointcloud_type * pc){
     ScopedTimer s(__FUNCTION__);
-    ROS_DEBUG("Making GL list from point-cloud pointer %p in thread %d", pc, (unsigned int)QThread::currentThreadId());
+    RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Making GL list from point-cloud pointer %p in thread %d", pc, (unsigned long)QThread::currentThreadId());
     GLuint cloud_list_index = glGenLists(1);
     if(!cloud_list_index) {
-        ROS_ERROR("No display list could be created");
+        RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "No display list could be created");
         return;
     }
     cloud_list_indices.push_back(cloud_list_index);
@@ -982,16 +982,16 @@ void GLViewer::pointCloud2GLPoints(pointcloud_type * pc){
         }
     }
     glEnd();
-    ROS_DEBUG("Compiled pointcloud into list %i",  cloud_list_index);
+    RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Compiled pointcloud into list %i",  cloud_list_index);
     glEndList();
 }
 
 void GLViewer::pointCloud2GLTriangleList(pointcloud_type const * pc){
     ScopedTimer s(__FUNCTION__);
-    ROS_DEBUG("Making GL list from point-cloud pointer %p in thread %d", pc, (unsigned int)QThread::currentThreadId());
+    RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Making GL list from point-cloud pointer %p in thread %d", pc, (unsigned long)QThread::currentThreadId());
     GLuint cloud_list_index = glGenLists(1);
     if(!cloud_list_index) {
-        ROS_ERROR("No display list could be created");
+        RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "No display list could be created");
         return;
     }
     const float mesh_thresh = ParameterServer::instance()->get<double>("squared_meshing_threshold");
@@ -1037,7 +1037,7 @@ void GLViewer::pointCloud2GLTriangleList(pointcloud_type const * pc){
         }
     }
     glEnd();
-    ROS_DEBUG("Compiled pointcloud into list %i",  cloud_list_index);
+    RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Compiled pointcloud into list %i",  cloud_list_index);
     glEndList();
 }
 
@@ -1090,7 +1090,7 @@ void GLViewer::drawEdges(){
       glVertex3f(x,y,z);
     }
     //This happens if the edges are updated faster than the poses/clouds
-    else ROS_WARN("Not enough cloud matrices (%d) for vertex ids (%d and %d)", cloud_matrices->size(), id1, id2);
+    else RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Not enough cloud matrices (%d) for vertex ids (%d and %d)", cloud_matrices->size(), id1, id2);
   }
   glEnd();
   //glDisable (GL_LINE_STIPPLE);
@@ -1112,7 +1112,7 @@ void GLViewer::drawEdges(){
         this->renderText(xm(0), xm(1), xm(2), edge_info, QFont("Monospace", 6));
       }
       //This happens if the edges are updated faster than the poses/clouds
-      else ROS_WARN("Not enough cloud matrices (%d) for vertex ids (%d and %d)", cloud_matrices->size(), id1, id2);
+      else RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Not enough cloud matrices (%d) for vertex ids (%d and %d)", cloud_matrices->size(), id1, id2);
     }
     glEnable(GL_DEPTH_TEST);
   }
@@ -1140,7 +1140,7 @@ bool GLViewer::setClickedPosition(int x, int y) {
     glReadPixels( x, int(winY), 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, &winZ );
     if(winZ != 1){ //default value, where nothing was rendered
       gluUnProject( winX, winY, winZ, modelview, projection, viewport, &posX, &posY, &posZ);
-      ROS_INFO_STREAM((float)winZ << ", [" << posX << "," << posY << "," << posZ << "]");
+      RCLCPP_INFO_STREAM(rclcpp::get_logger("rgbdslam"), (float)winZ << ", [" << posX << "," << posY << "," << posZ << "]");
       viewpoint_tf_.setToIdentity();
       viewpoint_tf_(0,3) = -posX;
       viewpoint_tf_(1,3) = -posY;
@@ -1153,7 +1153,7 @@ bool GLViewer::setClickedPosition(int x, int y) {
 }
 
 void GLViewer::toggleTriangulation() {
-    ROS_INFO("Toggling Triangulation");
+    RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Toggling Triangulation");
     if(polygon_mode == GL_FILL){ // Turn on Pointcloud mode
         polygon_mode = GL_POINT;
     //Wireframe mode is Slooow
@@ -1170,7 +1170,7 @@ void GLViewer::drawToPS(QString filename){
 #ifdef GL2PS
 
   FILE *fp = fopen(qPrintable(filename), "wb");
-  if(!fp) ROS_ERROR("Could not open file %s", qPrintable(filename));
+  if(!fp) RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "Could not open file %s", qPrintable(filename));
   GLint buffsize = 0, state = GL2PS_OVERFLOW;
   GLint viewport[4];
   char *oldlocale = setlocale(LC_NUMERIC, "C");
@@ -1247,7 +1247,7 @@ void GLViewer::drawNavigationAxis(int axis_idx, float scale, QString text){
   this->renderText(coords[0],coords[1]+0.01,coords[2],text, QFont("Monospace", 8));
 }
 void GLViewer::setRenderable(Renderable* r){
-  ROS_INFO("Setting Renderable");
+  RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Setting Renderable");
   external_renderable = (Renderable*)r;
 }
 

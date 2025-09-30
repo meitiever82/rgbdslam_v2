@@ -16,7 +16,7 @@
 #ifndef PARAMETER_SERVER_H_
 #define PARAMETER_SERVER_H_
 #include <string>
-#include <ros/ros.h>
+#include <rclcpp/rclcpp.hpp>
 #include <boost/any.hpp>
 
 #ifdef HEMACLOUDS
@@ -24,10 +24,9 @@
 #endif
 
 //this is a global definition of the points to be used
-//changes to omit color would need adaptations in 
+//changes to omit color would need adaptations in
 //the visualization too
-//#include "pcl/point_cloud.h"
-#include "pcl_ros/point_cloud.h"
+#include "pcl/point_cloud.h"
 #include "pcl/point_types.h"
 #include "point_types.h"
 #ifdef RGB_IS_4TH_DIM
@@ -58,6 +57,11 @@ public:
     static ParameterServer* instance();
 
     /*!
+     * Set the ROS 2 node for parameter access
+     */
+    void setNodeHandle(rclcpp::Node::SharedPtr node);
+
+    /*!
      * The method sets a value in the local cache and on the Parameter Server.
      * You can use bool, int, double and std::string for T
      *
@@ -68,7 +72,7 @@ public:
     void set(const std::string param, T value) {
 #ifdef RGBDSLAM_DEBUG
         if(config.count(param)==0){
-          ROS_ERROR("ParameterServer: Ignoring invalid parameter: \"%s\"", param.c_str());
+          RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "ParameterServer: Ignoring invalid parameter: \"%s\"", param.c_str());
           return;
         }
 #endif
@@ -87,7 +91,7 @@ public:
     T get(const std::string param) {
 #ifdef RGBDSLAM_DEBUG
         if(config.count(param)==0){
-          ROS_FATAL("ParameterServer object queried for invalid parameter \"%s\"", param.c_str());
+          RCLCPP_FATAL(rclcpp::get_logger("rgbdslam"), "ParameterServer object queried for invalid parameter \"%s\"", param.c_str());
           assert(config.count(param)==0);
         }
 #endif
@@ -125,7 +129,7 @@ private:
 
     static ParameterServer* _instance;
     std::string pre;
-    ros::NodeHandle handle;
+    rclcpp::Node::SharedPtr node_;
 
     /*!
      * Default constructor
@@ -154,14 +158,17 @@ private:
      */
     template<typename T>
     T getFromParameterServer(const std::string param, T def) {
-        T result;
-        handle.param(param, result, def);
+        if (!node_) return def;
+        T result = def;
+        node_->declare_parameter(param, def);
+        node_->get_parameter(param, result);
         return result;
     }
 
     template<typename T>
     void setOnParameterServer(const std::string param, T new_val) {
-        handle.setParam(param, new_val);
+        if (!node_) return;
+        node_->set_parameter(rclcpp::Parameter(param, new_val));
     }
 };
 

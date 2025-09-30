@@ -75,7 +75,7 @@ void GraphManager::createSearchTree(const std::vector<int>& node_ids){
  }
   */
 
- ROS_INFO("Building a tree for %i descriptors of length %i", total_descriptor_count, descriptor_length);
+ RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Building a tree for %i descriptors of length %i", total_descriptor_count, descriptor_length);
 
  uint pos=0;
  for (uint i=0; i<node_ids.size(); ++i){
@@ -91,7 +91,7 @@ void GraphManager::createSearchTree(const std::vector<int>& node_ids){
     descriptor_to_node[pos+l]= node->id_;
    }
   }
-  // ROS_INFO("img %i has %i descriptors", node->id_, desc_cnt);
+  // RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "img %i has %i descriptors", node->id_, desc_cnt);
   pos += desc_cnt;
  }
 
@@ -103,7 +103,7 @@ void GraphManager::createSearchTree(const std::vector<int>& node_ids){
  tree = new cv::flann::Index(all_descriptors, cv::flann::KDTreeIndexParams(16));
 
 
- // ROS_INFO("FLANN");
+ // RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "FLANN");
  // for (uint i=0; i<total_descriptor_count; ++i){
  //  for (uint j=0; j<descriptor_length; ++j){
  //   cout << all_descriptors.at<float>(i,j) << " ";
@@ -113,7 +113,7 @@ void GraphManager::createSearchTree(const std::vector<int>& node_ids){
  //}
 
 
- ROS_INFO("Tree was build");
+ RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Tree was build");
 
 }
 
@@ -146,41 +146,41 @@ void GraphManager::loopClosingTest(){
  createSearchTree();
 
 
- ROS_INFO("Test: best neighbour is image itself");
+ RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Test: best neighbour is image itself");
 
 
  // best match should be image itself and score should be one point for each descriptor;
  for (std::map<int, Node* >::iterator it = graph_.begin(); it!=graph_.end(); ++it){
   std::vector<std::pair<int,float> > neighbours;
   getNeighbours(it->first, 1, neighbours);
-  // ROS_INFO("best match %i, id %i", neighbours[0].first,it->first);
+  // RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "best match %i, id %i", neighbours[0].first,it->first);
   assert(neighbours[0].first == it->first);
-  // ROS_INFO("%f %i",neighbours[0].second,it->second->feature_descriptors_.rows);
+  // RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "%f %i",neighbours[0].second,it->second->feature_descriptors_.rows);
   //  assert(neighbours[0].second == it->second->feature_descriptors_.rows);
  }
- ROS_INFO("Test: k=1: PASSED");
+ RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Test: k=1: PASSED");
 
  // again for more neighbours
  for (std::map<int, Node* >::iterator it = graph_.begin(); it!=graph_.end(); ++it){
   std::vector<std::pair<int,float> > neighbours;
   getNeighbours(it->first, 2, neighbours);
-  // ROS_INFO("best match %i, id %i", neighbours[0].first,it->first);
+  // RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "best match %i, id %i", neighbours[0].first,it->first);
   assert(neighbours[0].first == it->first);
-  //ROS_INFO("%f %i",neighbours[0].second,it->second->feature_descriptors_.rows);
+  //RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "%f %i",neighbours[0].second,it->second->feature_descriptors_.rows);
   //  assert(neighbours[0].second == it->second->feature_descriptors_.rows);
  }
- ROS_INFO("Test: k=2: PASSED");
+ RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Test: k=2: PASSED");
  //
  // again for more neighbours
  for (std::map<int, Node* >::iterator it = graph_.begin(); it!=graph_.end(); ++it){
   std::vector<std::pair<int,float> > neighbours;
   getNeighbours(it->first, graph_.size(), neighbours);
-  // ROS_INFO("best match %i, id %i", neighbours[0].first,it->first);
+  // RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "best match %i, id %i", neighbours[0].first,it->first);
   assert(neighbours[0].first == it->first);
-  // ROS_INFO("%f %i",neighbours[0].second,it->second->feature_descriptors_.rows);
+  // RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "%f %i",neighbours[0].second,it->second->feature_descriptors_.rows);
   //  assert(neighbours[0].second == it->second->feature_descriptors_.rows);
  }
- ROS_INFO("Test: k=graph_.size(): PASSED");
+ RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Test: k=graph_.size(): PASSED");
 
 
 
@@ -189,7 +189,7 @@ void GraphManager::loopClosingTest(){
 
 void GraphManager::getNeighbours(int node_id, uint neighbour_cnt, std::vector<std::pair<int,float> >& neighbours){
 
- // ROS_INFO("Finding neighbours for node %i", node_id);
+ // RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Finding neighbours for node %i", node_id);
 
  assert(tree);
  assert(descriptor_to_node);
@@ -198,7 +198,7 @@ void GraphManager::getNeighbours(int node_id, uint neighbour_cnt, std::vector<st
 
  Node *node = graph_.at(node_id);
 
- // ROS_INFO("Features of node %i", node_id);
+ // RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Features of node %i", node_id);
  //  for (int i=0; i<node->feature_descriptors_.rows; ++i)
  //   cout << node->feature_descriptors_.at<float>(i,0) << " ";
  //  cout << endl;
@@ -215,7 +215,7 @@ void GraphManager::getNeighbours(int node_id, uint neighbour_cnt, std::vector<st
  //
  //  tree->knnSearch(node->feature_descriptors_.row(i), index, dist, 1);//, cv::flann::SearchParams(100));
  //
- //  //ROS_INFO("row %i: index: %i (own: %i)", i,index[0], best);
+ //  //RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "row %i: index: %i (own: %i)", i,index[0], best);
  //
  // }
 
@@ -251,7 +251,7 @@ void GraphManager::getNeighbours(int node_id, uint neighbour_cnt, std::vector<st
 
 
 
- // ROS_INFO("%zu images have similar descs (k was %i)", scores.size(), neighbour_cnt);
+ // RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "%zu images have similar descs (k was %i)", scores.size(), neighbour_cnt);
  std::vector<pair<int,float> > all_neighbours;
  float score_sum = 0;
 
@@ -262,14 +262,14 @@ void GraphManager::getNeighbours(int node_id, uint neighbour_cnt, std::vector<st
   // normalizing the score with the number of features in the corresponding image
   all_neighbours.push_back(make_pair(it->first, it->second/graph_.at(it->first)->feature_descriptors_.rows));
 
-  //  ROS_INFO("node: %i,score: %f", it->first, it->second);
+  //  RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "node: %i,score: %f", it->first, it->second);
   score_sum+=it->second;
  }
 
  sort(all_neighbours.begin(), all_neighbours.end(),higherScore);
 
  for (uint i=0; i< uint(all_neighbours.size()) && i<neighbour_cnt; ++i){
-  //  ROS_INFO("img: %i, score: %f", all_neighbours[i].first,all_neighbours[i].second);
+  //  RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "img: %i, score: %f", all_neighbours[i].first,all_neighbours[i].second);
   neighbours.push_back(all_neighbours[i]);
  }
 

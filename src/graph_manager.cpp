@@ -16,8 +16,9 @@
 
 
 #include <sys/time.h>
-#include <visualization_msgs/Marker.h>
-#include <geometry_msgs/Point.h>
+#include <functional>
+#include <visualization_msgs/msg/marker.hpp>
+#include <geometry_msgs/msg/point.hpp>
 //#include <rgbdslam/CloudTransforms.h>
 #include "graph_manager.h"
 #include "misc.h"
@@ -30,7 +31,7 @@
 #include <fstream>
 #include <limits>
 #include <boost/foreach.hpp>
-#include <pcl_ros/point_cloud.h>
+
 
 #include "g2o/types/slam3d/se3quat.h"
 #include "g2o/types/slam3d/edge_se3.h"
@@ -60,7 +61,7 @@ typedef std::pair<int, g2o::HyperGraph::Vertex*> VertexIDPair;
 typedef std::set<g2o::HyperGraph::Edge*> EdgeSet;
 
 
-GraphManager::GraphManager() :
+GraphManager::GraphManager(rclcpp::Node::SharedPtr node) :
     optimizer_(NULL), 
     reset_request_(false),
     marker_id_(0),
@@ -80,24 +81,31 @@ GraphManager::GraphManager() :
 
   ParameterServer* ps = ParameterServer::instance();
   createOptimizer(ps->get<std::string>("backend_solver"));
-  ros::NodeHandle nh;
-  batch_cloud_pub_ = nh.advertise<pointcloud_type>(ps->get<std::string>("individual_cloud_out_topic"),
+
+  node_ = node;
+
+  // Initialize TF broadcaster
+  br_ = std::make_shared<tf2_ros::TransformBroadcaster>(node);
+
+  batch_cloud_pub_ = node->create_publisher<sensor_msgs::msg::PointCloud2>(ps->get<std::string>("individual_cloud_out_topic"),
                                                    ps->get<int>("publisher_queue_size"));
-  online_cloud_pub_ = nh.advertise<pointcloud_type>(ps->get<std::string>("online_cloud_out_topic"),
+  online_cloud_pub_ = node->create_publisher<sensor_msgs::msg::PointCloud2>(ps->get<std::string>("online_cloud_out_topic"),
                                                    ps->get<int>("publisher_queue_size"));
-  whole_cloud_pub_ = nh.advertise<pointcloud_type>(ps->get<std::string>("aggregate_cloud_out_topic"),
+  whole_cloud_pub_ = node->create_publisher<sensor_msgs::msg::PointCloud2>(ps->get<std::string>("aggregate_cloud_out_topic"),
                                                    ps->get<int>("publisher_queue_size"));
-  ransac_marker_pub_ = nh.advertise<visualization_msgs::Marker>("/rgbdslam/correspondence_marker", 
+  ransac_marker_pub_ = node->create_publisher<visualization_msgs::msg::Marker>("/rgbdslam/correspondence_marker",
                                                                 ps->get<int>("publisher_queue_size"));
-  marker_pub_ = nh.advertise<visualization_msgs::Marker>("/rgbdslam/pose_graph_markers",
+  marker_pub_ = node->create_publisher<visualization_msgs::msg::Marker>("/rgbdslam/pose_graph_markers",
                                                          ps->get<int>("publisher_queue_size"));
-  computed_motion_ = tf::Transform::getIdentity();
-  init_base_pose_  = tf::Transform::getIdentity();
+  computed_motion_ = geometry_msgs::msg::Transform();
+  init_base_pose_  = geometry_msgs::msg::Transform();
   std::string fixed_frame = ParameterServer::instance()->get<std::string>("fixed_frame_name");
   std::string base_frame  = ParameterServer::instance()->get<std::string>("base_frame_name");
-    
-  latest_transform_cache_ = tf::StampedTransform(tf::Transform::getIdentity(), ros::Time::now(), base_frame, fixed_frame);
-  timer_ = nh.createTimer(ros::Duration(0.1), &GraphManager::broadcastLatestTransform, this);
+
+  latest_transform_cache_ = createTransformStamped(tf2::Transform::getIdentity(), node->now(), base_frame, fixed_frame);
+  // Timer for broadcasting transform - ROS 2 equivalent
+  timer_ = node->create_wall_timer(std::chrono::milliseconds(100),
+                                    std::bind(&GraphManager::broadcastLatestTransform, this));
 }
 
 
@@ -135,49 +143,47 @@ void GraphManager::createOptimizer(std::string backend, g2o::SparseOptimizer* op
 
   ParameterServer* ps = ParameterServer::instance();
   if(ps->get<bool>("optimize_landmarks")){
-     g2o::BlockSolverX::LinearSolverType *linearSolver = new g2o::LinearSolverCSparse<g2o::BlockSolverX::PoseMatrixType>(); // alternative: CHOLMOD
-     g2o::BlockSolverX *solver_ptr = new g2o::BlockSolverX(linearSolver);
+     auto linearSolver = std::make_unique<g2o::LinearSolverCSparse<g2o::BlockSolverX::PoseMatrixType>>();
+     auto solver_ptr = std::make_unique<g2o::BlockSolverX>(std::move(linearSolver));
      //optimizer_->setSolver(solver_ptr);
-    g2o::OptimizationAlgorithmDogleg * algo = new g2o::OptimizationAlgorithmDogleg(solver_ptr);
-    optimizer_->setAlgorithm(algo);
+    optimizer_->setAlgorithm(new g2o::OptimizationAlgorithmDogleg(std::move(solver_ptr)));
   }
   else
   {
-    SlamBlockSolver* solver = NULL;
+    std::unique_ptr<SlamBlockSolver> solver;
     if(backend == "cholmod" || backend == "auto"){
-      SlamLinearCholmodSolver* linearSolver = new SlamLinearCholmodSolver();
+      auto linearSolver = std::make_unique<SlamLinearCholmodSolver>();
       linearSolver->setBlockOrdering(false);
-      solver = new SlamBlockSolver(linearSolver);
+      solver = std::make_unique<SlamBlockSolver>(std::move(linearSolver));
       current_backend_ = "cholmod";
     }
     else if(backend == "csparse"){
-      SlamLinearCSparseSolver* linearSolver = new SlamLinearCSparseSolver();
+      auto linearSolver = std::make_unique<SlamLinearCSparseSolver>();
       linearSolver->setBlockOrdering(false);
-      solver = new SlamBlockSolver(linearSolver);
+      solver = std::make_unique<SlamBlockSolver>(std::move(linearSolver));
       current_backend_ = "csparse";
     }
     else if(backend == "dense"){
-      SlamLinearDenseSolver* linearSolver = new SlamLinearDenseSolver();
-      solver = new SlamBlockSolver(linearSolver);
+      auto linearSolver = std::make_unique<SlamLinearDenseSolver>();
+      solver = std::make_unique<SlamBlockSolver>(std::move(linearSolver));
       current_backend_ = "dense";
     }
     else if(backend == "pcg"){
-      SlamLinearPCGSolver* linearSolver = new SlamLinearPCGSolver();
-      solver = new SlamBlockSolver(linearSolver);
+      auto linearSolver = std::make_unique<SlamLinearPCGSolver>();
+      solver = std::make_unique<SlamBlockSolver>(std::move(linearSolver));
       current_backend_ = "pcg";
     }
     else {
-      ROS_ERROR("Bad Parameter for g2o Solver backend: %s. User cholmod, csparse or pcg", backend.c_str());
-      ROS_INFO("Falling Back to Cholmod Solver");
-      SlamLinearCholmodSolver* linearSolver = new SlamLinearCholmodSolver();
+      RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "Bad Parameter for g2o Solver backend: %s. User cholmod, csparse or pcg", backend.c_str());
+      RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Falling Back to Cholmod Solver");
+      auto linearSolver = std::make_unique<SlamLinearCholmodSolver>();
       linearSolver->setBlockOrdering(false);
-      solver = new SlamBlockSolver(linearSolver);
+      solver = std::make_unique<SlamBlockSolver>(std::move(linearSolver));
       current_backend_ = "cholmod";
     }
     //optimizer_->setSolver(solver);
-    g2o::OptimizationAlgorithmLevenberg * algo = new g2o::OptimizationAlgorithmLevenberg(solver);
+    optimizer_->setAlgorithm(new g2o::OptimizationAlgorithmLevenberg(std::move(solver)));
     //g2o::OptimizationAlgorithmDogleg * algo = new g2o::OptimizationAlgorithmDogleg(solver);
-    optimizer_->setAlgorithm(algo);
   }
 
 
@@ -238,7 +244,7 @@ QList<int> GraphManager::getPotentialEdgeTargetsWithDijkstra(const Node* new_nod
       for (graph_it it = graph_.begin(); it !=graph_.end(); ++it){
             Node *node = it->second;
             vertex_id_to_node_id[node->vertex_id_] = node->id_;
-            //ROS_WARN("ID Pair: %d, %d", node->vertex_id_, node->id_);
+            //RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "ID Pair: %d, %d", node->vertex_id_, node->id_);
       }
 
       //Geodesic Neighbours except sequential
@@ -246,20 +252,20 @@ QList<int> GraphManager::getPotentialEdgeTargetsWithDijkstra(const Node* new_nod
       int sum_of_weights=0;
       for (g2o::HyperGraph::VertexSet::iterator vit=vs.begin(); vit!=vs.end(); vit++) { //FIXME: Mix of vertex id and graph node (with features) id
         int vid = (*vit)->id();
-        //ROS_WARN("Vertex ID: %d", vid);
+        //RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Vertex ID: %d", vid);
         int id = 0;
         try{
           id = vertex_id_to_node_id.at(vid);
         }
         catch (std::exception e){//Catch exceptions: Unexpected problems shouldn't crash the application
-          ROS_ERROR("Vertex ID %d has no corresponding node", vid);
-          ROS_ERROR("Map Content:");
+          RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "Vertex ID %d has no corresponding node", vid);
+          RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "Map Content:");
           for(std::map<int,int>::const_iterator it = vertex_id_to_node_id.begin(); it != vertex_id_to_node_id.end(); it++){
-            ROS_ERROR("Node ID %d: Vertex ID %d", it->first, it->second);
+            RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "Node ID %d: Vertex ID %d", it->first, it->second);
           }
           for(g2o::SparseOptimizer::VertexIDMap::iterator it = optimizer_->vertices().begin(); it != optimizer_->vertices().end(); it++)
           {
-            ROS_ERROR("Vertex ID %d", it->first);
+            RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "Vertex ID %d", it->first);
           }
         }
         if(!graph_.at(id)->matchable_) continue;
@@ -274,22 +280,22 @@ QList<int> GraphManager::getPotentialEdgeTargetsWithDijkstra(const Node* new_nod
       ss << "Dijkstra: ";
       while(ids_to_link_to.size() < sequential_targets+geodesic_targets && neighbour_indices.size() != 0){ 
         int random_pick = rand() % sum_of_weights;
-        ROS_DEBUG("Pick: %d/%d", random_pick, sum_of_weights);
+        RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Pick: %d/%d", random_pick, sum_of_weights);
         int weight_so_far = 0;
         for(std::map<int,int>::iterator map_it = neighbour_indices.begin(); map_it != neighbour_indices.end(); map_it++ ){
           weight_so_far += map_it->second;
-          ROS_DEBUG("Checking: %d, %d, %d", map_it->first, map_it-> second, weight_so_far);
+          RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Checking: %d, %d, %d", map_it->first, map_it-> second, weight_so_far);
           if(weight_so_far > random_pick){//found the selected one
             int sampled_id = map_it->first;
             ids_to_link_to.push_front(sampled_id);
             ss << ids_to_link_to.front() << ", " ; 
             sum_of_weights -= map_it->second;
-            ROS_DEBUG("Taking ID: %d, decreasing sum of weights to %d", map_it->first, sum_of_weights);
+            RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Taking ID: %d, decreasing sum of weights to %d", map_it->first, sum_of_weights);
             neighbour_indices.erase(map_it);
-            ROS_ERROR_COND(sum_of_weights<0, "Sum of weights should never be zero");
+            if(sum_of_weights<0) RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "Sum of weights should never be zero");
             break;
           }
-          ROS_DEBUG("Skipping ID: %d", map_it->first);
+          RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Skipping ID: %d", map_it->first);
         }//for
       }
     }
@@ -319,7 +325,7 @@ QList<int> GraphManager::getPotentialEdgeTargetsWithDijkstra(const Node* new_nod
       ids_to_link_to.push_back(predecessor_id); 
       ss << predecessor_id;
     }
-    ROS_INFO("%s", ss.str().c_str());
+    RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "%s", ss.str().c_str());
     return ids_to_link_to; //only compare to first frame
 }
 
@@ -364,8 +370,9 @@ void GraphManager::firstNode(Node* new_node)
     //needs to be done here as the graph size can change inside this function
     new_node->id_ = graph_.size();
     new_node->seq_id_ = next_seq_id++; // allways incremented, even if node is not added
-    init_base_pose_ =  new_node->getGroundTruthTransform();//identity if no MoCap available
-    printTransform("Ground Truth Transform for First Node", init_base_pose_);
+    geometry_msgs::msg::TransformStamped gt_stamped = new_node->getGroundTruthTransform();//identity if no MoCap available
+    init_base_pose_ = gt_stamped.transform;
+    printTransform("Ground Truth Transform for First Node", gt_stamped);
     //new_node->buildFlannIndex(); // create index so that next nodes can use it
     g2o::VertexSE3* reference_pose = new g2o::VertexSE3;
 
@@ -375,8 +382,10 @@ void GraphManager::firstNode(Node* new_node)
 
     camera_vertices.insert(reference_pose);
 
-    ROS_INFO("Adding initial node with id %i and seq %i, v_id: %i", new_node->id_, new_node->seq_id_, new_node->vertex_id_);
-    g2o::SE3Quat g2o_ref_se3 = tf2G2O(init_base_pose_);
+    RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Adding initial node with id %i and seq %i, v_id: %i", new_node->id_, new_node->seq_id_, new_node->vertex_id_);
+    tf2::Transform tf_init_base;
+    tf2::fromMsg(init_base_pose_, tf_init_base);
+    g2o::SE3Quat g2o_ref_se3 = tf2G2O(tf_init_base);
     reference_pose->setEstimate(g2o_ref_se3);
     reference_pose->setFixed(true);//fix at origin
     optimizer_mutex_.lock();
@@ -431,7 +440,7 @@ bool GraphManager::nodeComparisons(Node* new_node,
     if (num_keypoints < ps->get<int>("min_matches") && 
         ! ps->get<bool>("keep_all_nodes"))
     {
-        ROS_INFO("Found only %i features on image, node is not included", num_keypoints);
+        RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Found only %i features on image, node is not included", num_keypoints);
         process_node_runs_ = false;
         return false;
     }
@@ -445,7 +454,7 @@ bool GraphManager::nodeComparisons(Node* new_node,
     unsigned int num_edges_before = cam_cam_edges_.size();
     edge_to_keyframe = false; //not yet found
     marker_id_ = 0; //overdraw old markers
-    ROS_DEBUG("Graphsize: %d Nodes", (int) graph_.size());
+    RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Graphsize: %d Nodes", (int) graph_.size());
 
     int sequentially_previous_id = graph_.rbegin()->second->id_; 
     //int best_match_candidate_id = sequentially_previous_id; 
@@ -462,28 +471,29 @@ bool GraphManager::nodeComparisons(Node* new_node,
       //Node* prev_frame = graph_[graph_.size()-1];
       Node* prev_frame = graph_[graph_.size()-1];
       if(localization_only_ && curr_best_result_.edge.id1 > 0){ prev_frame =  graph_[curr_best_result_.edge.id1]; }
-      ROS_INFO("Comparing new node (%i) with previous node %i", new_node->id_, prev_frame->id_);
+      RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Comparing new node (%i) with previous node %i", new_node->id_, prev_frame->id_);
       mr = new_node->matchNodePair(prev_frame);
-      ROS_INFO("Node comparison result: %s", mr.toString());
+      RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Node comparison result: %s", mr.toString());
       if(mr.edge.id1 >= 0 && mr.edge.id2 >= 0) {//Found trafo
-        ros::Time time1 = prev_frame->header_.stamp;
-        ros::Time time2 = new_node->header_.stamp;
-        ros::Duration delta_time =  time2 - time1;
-        if(!isBigTrafo(mr.edge.transform) || !isSmallTrafo(mr.edge.transform, delta_time.toSec())){ //Found trafo, but bad trafo (too small to big)
-            ROS_WARN("Transformation not within bounds. Did not add as Node");
+        rclcpp::Time time1 = prev_frame->header_.stamp;
+        rclcpp::Time time2 = new_node->header_.stamp;
+        rclcpp::Duration delta_time =  time2 - time1;
+        if(!isBigTrafo(mr.edge.transform) || !isSmallTrafo(mr.edge.transform, delta_time.seconds())){ //Found trafo, but bad trafo (too small to big)
+            RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Transformation not within bounds. Did not add as Node");
             //Send the current pose via tf nevertheless
-            tf::Transform incremental = eigenTransf2TF(mr.edge.transform);
+            tf2::Transform incremental = eigenTransf2TF(mr.edge.transform);
             g2o::VertexSE3* v = dynamic_cast<g2o::VertexSE3*>(optimizer_->vertex(graph_[prev_frame->id_]->vertex_id_));
-            tf::Transform previous = eigenTransf2TF(v->estimate());
-            tf::Transform combined = previous*incremental;
-            latest_transform_cache_ = stampedTransformInWorldFrame(new_node, combined);
+            tf2::Transform previous = eigenTransf2TF(v->estimate());
+            tf2::Transform combined = previous*incremental;
+            geometry_msgs::msg::Transform combined_msg = tf2::toMsg(combined);
+            latest_transform_cache_ = stampedTransformInWorldFrame(new_node, combined_msg);
             printTransform("Computed new transform", latest_transform_cache_);
             broadcastTransform(latest_transform_cache_);
             process_node_runs_ = false;
             curr_best_result_ = mr;
             return false;
         } else { //Good Transformation
-          ROS_DEBUG_STREAM("Information Matrix for Edge (" << mr.edge.id1 << "<->" << mr.edge.id2 << ") \n" << mr.edge.informationMatrix);
+          RCLCPP_DEBUG_STREAM(rclcpp::get_logger("rgbdslam"), "Information Matrix for Edge (" << mr.edge.id1 << "<->" << mr.edge.id2 << ") \n" << mr.edge.informationMatrix);
           if (addEdgeToG2O(mr.edge, prev_frame, new_node,  true, true, curr_motion_estimate)) 
           {
             graph_[new_node->id_] = new_node; //Needs to be added
@@ -493,12 +503,12 @@ bool GraphManager::nodeComparisons(Node* new_node,
 #endif
             updateInlierFeatures(mr, new_node, prev_frame);
             graph_[mr.edge.id1]->valid_tf_estimate_ = true;
-            ROS_INFO("Added Edge between %i and %i. Inliers: %i",mr.edge.id1,mr.edge.id2,(int) mr.inlier_matches.size());
+            RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Added Edge between %i and %i. Inliers: %i",mr.edge.id1,mr.edge.id2,(int) mr.inlier_matches.size());
             curr_best_result_ = mr;
             //addOutliers(Node* new_node, mr.inlier_matches);
 
           } else {
-            ROS_INFO("Edge not added");
+            RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Edge not added");
             process_node_runs_ = false;
             return false;
           }
@@ -506,7 +516,7 @@ bool GraphManager::nodeComparisons(Node* new_node,
         predecessor_matched = true;
       }
       else {
-        ROS_WARN("Found no transformation to predecessor (edge ids are negative)");
+        RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Found no transformation to predecessor (edge ids are negative)");
       // No transformation to predecessor. No other choice than try other candidates. This is done below 
       }
     }//end: Initial Comparison ######################################################################
@@ -537,26 +547,29 @@ bool GraphManager::nodeComparisons(Node* new_node,
             nodes_to_comp.push_front(graph_[vertices_to_comp[id_of_id]]); 
             ss << vertices_to_comp[id_of_id] << ", ";
         }
-        ROS_INFO_STREAM("Nodes to compare: " << ss.str());
+        RCLCPP_INFO_STREAM(rclcpp::get_logger("rgbdslam"), "Nodes to compare: " << ss.str());
         QThreadPool* qtp = QThreadPool::globalInstance();
-        ROS_INFO("Running node comparisons in parallel in %i (of %i) available threads", qtp->maxThreadCount() - qtp->activeThreadCount(), qtp->maxThreadCount());
+        RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Running node comparisons in parallel in %i (of %i) available threads", qtp->maxThreadCount() - qtp->activeThreadCount(), qtp->maxThreadCount());
         if (qtp->maxThreadCount() - qtp->activeThreadCount() == 1) {
             //Never seen this problem...
-            ROS_WARN("Few Threads Remaining: Increasing maxThreadCount to %i", qtp->maxThreadCount()+1);
+            RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Few Threads Remaining: Increasing maxThreadCount to %i", qtp->maxThreadCount()+1);
             qtp->setMaxThreadCount(qtp->maxThreadCount() + 1);
         }
-        QList<MatchingResult> results = QtConcurrent::blockingMapped(nodes_to_comp, boost::bind(&Node::matchNodePair, new_node, _1));
+        std::function<MatchingResult(const Node*)> matchFunc = [new_node](const Node* n) -> MatchingResult {
+          return new_node->matchNodePair(n);
+        };
+        QList<MatchingResult> results = QtConcurrent::blockingMapped(nodes_to_comp, matchFunc);
 
         for (int i = 0; i < results.size(); i++) 
         {
             MatchingResult& mr = results[i];
-            ROS_INFO("Result of comparison %d: %s", i, mr.toString());
+            RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Result of comparison %d: %s", i, mr.toString());
             if (mr.edge.id1 >= 0 ) {
-              //ROS_INFO("new node has id %i", new_node->id_);
+              //RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "new node has id %i", new_node->id_);
               assert(graph_[mr.edge.id1]);
 
-              ros::Duration delta_time = new_node->header_.stamp - graph_[mr.edge.id1]->header_.stamp;
-              if (isSmallTrafo(mr.edge.transform, delta_time.toSec()) &&
+              rclcpp::Duration delta_time = new_node->header_.stamp - graph_[mr.edge.id1]->header_.stamp;
+              if (isSmallTrafo(mr.edge.transform, delta_time.seconds()) &&
                   addEdgeToG2O(mr.edge,graph_[mr.edge.id1],new_node, isBigTrafo(mr.edge.transform), mr.inlier_matches.size() > curr_best_result_.inlier_matches.size(), curr_motion_estimate))
                 { 
                   graph_[new_node->id_] = new_node; //Needs to be added
@@ -569,7 +582,7 @@ bool GraphManager::nodeComparisons(Node* new_node,
 #endif
                   updateInlierFeatures(mr, new_node, graph_[mr.edge.id1]);
                   graph_[mr.edge.id1]->valid_tf_estimate_ = true;
-                  ROS_INFO("Added Edge between %i and %i. Inliers: %i",mr.edge.id1,mr.edge.id2,(int) mr.inlier_matches.size());
+                  RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Added Edge between %i and %i. Inliers: %i",mr.edge.id1,mr.edge.id2,(int) mr.inlier_matches.size());
                   if (mr.inlier_matches.size() > curr_best_result_.inlier_matches.size()) {
                   //if (curr_best_result_.edge.id1 == -1 || sqrTransNorm(mr.final_trafo) < sqrTransNorm(curr_best_result_.final_trafo)) {
                     curr_best_result_ = mr;
@@ -577,20 +590,20 @@ bool GraphManager::nodeComparisons(Node* new_node,
                   if(keyframe_ids_.contains(mr.edge.id1)) edge_to_keyframe = true;
                 }
                 else{
-                  ROS_WARN("Rejected edge from %d to %d", mr.edge.id1, mr.edge.id2);
+                  RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Rejected edge from %d to %d", mr.edge.id1, mr.edge.id2);
                 }
             }
         }
     } else { //Nonconcurrent
         for (int id_of_id = (int) vertices_to_comp.size() - 1; id_of_id >= 0; id_of_id--) {
             Node* node_to_compare = graph_[vertices_to_comp[id_of_id]];
-            ROS_INFO("Comparing new node (%i) with node %i / %i", new_node->id_, vertices_to_comp[id_of_id], node_to_compare->id_);
+            RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Comparing new node (%i) with node %i / %i", new_node->id_, vertices_to_comp[id_of_id], node_to_compare->id_);
             MatchingResult mr = new_node->matchNodePair(node_to_compare);
-            ROS_INFO("Result of comparison: %s", mr.toString());
+            RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Result of comparison: %s", mr.toString());
 
             if (mr.edge.id1 >= 0) {
-              ros::Duration delta_time = new_node->header_.stamp - graph_[mr.edge.id1]->header_.stamp;
-              if (isSmallTrafo(mr.edge.transform, delta_time.toSec()) &&
+              rclcpp::Duration delta_time = new_node->header_.stamp - graph_[mr.edge.id1]->header_.stamp;
+              if (isSmallTrafo(mr.edge.transform, delta_time.seconds()) &&
                   addEdgeToG2O(mr.edge, node_to_compare, new_node, isBigTrafo(mr.edge.transform), mr.inlier_matches.size() > curr_best_result_.inlier_matches.size(), curr_motion_estimate))
               {
 #ifdef DO_FEATURE_OPTIMIZATION
@@ -602,7 +615,7 @@ bool GraphManager::nodeComparisons(Node* new_node,
                 }
                 updateInlierFeatures(mr, new_node, node_to_compare);
                 graph_[mr.edge.id1]->valid_tf_estimate_ = true;
-                ROS_INFO("Added Edge between %i and %i. Inliers: %i",mr.edge.id1,mr.edge.id2,(int) mr.inlier_matches.size());
+                RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Added Edge between %i and %i. Inliers: %i",mr.edge.id1,mr.edge.id2,(int) mr.inlier_matches.size());
                 if (mr.inlier_matches.size() > curr_best_result_.inlier_matches.size()) {
                   //if (curr_best_result_.edge.id1 == -1 || sqrTransNorm(mr.final_trafo) < sqrTransNorm(curr_best_result_.final_trafo)) {
                   curr_best_result_ = mr;
@@ -610,12 +623,12 @@ bool GraphManager::nodeComparisons(Node* new_node,
                 if(keyframe_ids_.contains(mr.edge.id1)) edge_to_keyframe = true;
               }
               else {
-                ROS_INFO("Matching result rejected for being too big? Time Delta: %f", delta_time.toSec());
+                RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Matching result rejected for being too big? Time Delta: %f", delta_time.seconds());
               }
             }
             else 
             {
-              ROS_INFO("Matching result rejected for edge.id1");
+              RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Matching result rejected for edge.id1");
             }
         }
     }
@@ -627,9 +640,9 @@ bool GraphManager::nodeComparisons(Node* new_node,
     bool keep_anyway = (ps->get<bool>("keep_all_nodes") || 
                         (((int)new_node->feature_locations_3d_.size() > ps->get<int>("min_matches")) 
                          && ps->get<bool>("keep_good_nodes")));
-    ros::Duration delta_time = new_node->header_.stamp - graph_[sequentially_previous_id]->header_.stamp;
-    float time_delta_sec = fabs(delta_time.toSec());
-    ROS_WARN_COND(time_delta_sec >= 0.1, "Time jump (time delta: %.2f)", time_delta_sec);
+    rclcpp::Duration delta_time = new_node->header_.stamp - graph_[sequentially_previous_id]->header_.stamp;
+    float time_delta_sec = fabs(delta_time.seconds());
+    RCLCPP_WARN_EXPRESSION(rclcpp::get_logger("rgbdslam"), time_delta_sec >= 0.1, "Time jump (time delta: %.2f)", time_delta_sec);
 
     //If no trafo is found, only keep if a parameter says so or odometry is available. 
     //Otherwise only add a constant position edge, if the predecessor wasn't matched and its timestamp is nearby
@@ -644,7 +657,7 @@ bool GraphManager::nodeComparisons(Node* new_node,
       odom_edge.transform.setIdentity();
       curr_motion_estimate = eigenTF2QMatrix(odom_edge.transform);
       odom_edge.informationMatrix = Eigen::Matrix<double,6,6>::Zero(); 
-      ROS_WARN("No valid (sequential) transformation between %d and %d: Using constant position assumption.", odom_edge.id1, odom_edge.id2);
+      RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "No valid (sequential) transformation between %d and %d: Using constant position assumption.", odom_edge.id1, odom_edge.id2);
       odom_edge.informationMatrix = Eigen::Matrix<double,6,6>::Identity() / time_delta_sec;//e-9; 
       addEdgeToG2O(odom_edge,graph_[sequentially_previous_id],new_node, true,true, curr_motion_estimate);
       graph_[new_node->id_] = new_node; //Needs to be added
@@ -685,7 +698,7 @@ bool GraphManager::addNode(Node* new_node)
   if(reset_request_) resetGraph(); 
   ParameterServer* ps = ParameterServer::instance();
   if (new_node->feature_locations_2d_.size() < ps->get<int>("min_matches")) {
-      ROS_WARN("Skipping node because it has only %zu features (minimum is %d)",new_node->feature_locations_2d_.size(), ps->get<int>("min_matches"));
+      RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Skipping node because it has only %zu features (minimum is %d)",new_node->feature_locations_2d_.size(), ps->get<int>("min_matches"));
       return false;
   }
 
@@ -705,7 +718,7 @@ bool GraphManager::addNode(Node* new_node)
   { //Success
     if(localization_only_)
     {
-      ROS_INFO("Localizing (only)");
+      RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Localizing (only)");
       localizationUpdate(new_node, motion_estimate);
     }
     else //Mapping
@@ -720,10 +733,10 @@ bool GraphManager::addNode(Node* new_node)
         cloud_to_visualize = new pointcloud_type();
         features_to_visualize = new std_vector_of_eigen_vector4f();
       }
-      ROS_INFO("Adding node with id %i and seq id %i to the graph", new_node->id_, new_node->seq_id_);
+      RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Adding node with id %i and seq id %i to the graph", new_node->id_, new_node->seq_id_);
 
       //Juergen: bad hack, should instead prevent the creation of the cloud, but this is faster implementation wise
-      ROS_INFO_STREAM("create cloud " << new_node->id_ << " " << ps->get<int>("create_cloud_every_nth_node") << " " << new_node->id_%ps->get<int>("create_cloud_every_nth_node")) ;
+      RCLCPP_INFO_STREAM(rclcpp::get_logger("rgbdslam"), "create cloud " << new_node->id_ << " " << ps->get<int>("create_cloud_every_nth_node") << " " << new_node->id_%ps->get<int>("create_cloud_every_nth_node")) ;
       if((new_node->id_%ps->get<int>("create_cloud_every_nth_node"))!=0){
         new_node->clearPointCloud();
       }
@@ -743,7 +756,7 @@ bool GraphManager::addNode(Node* new_node)
 
       Q_EMIT setPointCloud(cloud_to_visualize, motion_estimate);
       Q_EMIT setFeatures(features_to_visualize);
-      ROS_INFO("Added Node, new graphsize: %i nodes", (int) graph_.size());
+      RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Added Node, new graphsize: %i nodes", (int) graph_.size());
       if(ps->get<int>("optimizer_skip_step") > 0 && 
           (camera_vertices.size() % ps->get<int>("optimizer_skip_step")) == 0)
       { 
@@ -760,7 +773,7 @@ bool GraphManager::addNode(Node* new_node)
   else //Unsuccesful
   { 
     if(graph_.size() == 1){//if there is only one node which has less features, replace it by the new one
-      ROS_WARN("Choosing new initial node, because it has more features");
+      RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Choosing new initial node, because it has more features");
       if(new_node->feature_locations_2d_.size() > graph_[0]->feature_locations_2d_.size()){
         this->resetGraph();
         process_node_runs_ = false;
@@ -768,7 +781,7 @@ bool GraphManager::addNode(Node* new_node)
         return true;
       }
     } else { //delete new_node; //is now  done by auto_ptr
-      ROS_WARN("Did not add as Node");
+      RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Did not add as Node");
     }
   }
 
@@ -777,7 +790,7 @@ bool GraphManager::addNode(Node* new_node)
  Q_EMIT setGUIInfo(message.sprintf("%s, Camera Pose Graph Size: %iN/%iE, Duration: %f, Inliers:%5i",// &chi;<sup>2</sup>: %f", 
        found_match ? "Added" : "Ignored", (int)camera_vertices.size(), (int)cam_cam_edges_.size(), s.elapsed(), (int)curr_best_result_.inlier_matches.size()));//, optimizer_->chi2()));
  process_node_runs_ = false;
- ROS_INFO("%s", qPrintable(message));
+ RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "%s", qPrintable(message));
  return found_match;
 }
 
@@ -789,7 +802,7 @@ void GraphManager::addKeyframe(int id)
     if(keyframe_ids_.size() >= 2){
       int most_recent= keyframe_ids_.back();
       int second_most_recent= keyframe_ids_.at(keyframe_ids_.size() - 2);
-      ROS_INFO("Clearing out data for nodes between keyframes %d and %d", second_most_recent, most_recent);
+      RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Clearing out data for nodes between keyframes %d and %d", second_most_recent, most_recent);
       for (std::map<int, Node*>::iterator it=graph_.begin(); it!=graph_.end(); ++it){
         Node* mynode = it->second;
         if(mynode->id_ > second_most_recent && mynode->id_ < most_recent){
@@ -805,7 +818,7 @@ void GraphManager::addKeyframe(int id)
 
   std::stringstream ss; ss << keyframe_ids_.size() << " Keyframes: ";
   BOOST_FOREACH(int i, keyframe_ids_){ ss << i << ", "; }
-  ROS_INFO("%s", ss.str().c_str());
+  RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "%s", ss.str().c_str());
 }
 
 bool GraphManager::addEdgeToG2O(const LoadedEdge3D& edge,
@@ -827,13 +840,13 @@ bool GraphManager::addEdgeToG2O(const LoadedEdge3D& edge,
     // is large enough to avoid to many vertices on the same spot
     if (!v1 || !v2){
         if (!largeEdge) {
-            ROS_INFO("Edge to new vertex is too short, vertex will not be inserted");
+            RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Edge to new vertex is too short, vertex will not be inserted");
             return false; 
         }
     }
 
     if(!v1 && !v2){
-      ROS_ERROR("Missing both vertices: %i, %i, cannot create edge", edge.id1, edge.id2);
+      RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "Missing both vertices: %i, %i, cannot create edge", edge.id1, edge.id2);
       return false;
     }
     else if (!v1 && v2) {
@@ -847,7 +860,7 @@ bool GraphManager::addEdgeToG2O(const LoadedEdge3D& edge,
         camera_vertices.insert(v1);
         optimizer_->addVertex(v1); 
         motion_estimate = eigenTF2QMatrix(v1->estimate()); 
-        ROS_WARN("Creating previous id. This is unexpected by the programmer");
+        RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Creating previous id. This is unexpected by the programmer");
     }
     else if (!v2 && v1) {
         v2 = new g2o::VertexSE3;
@@ -874,7 +887,7 @@ bool GraphManager::addEdgeToG2O(const LoadedEdge3D& edge,
     // g2o_edge->setInverseMeasurement(edge.trannsform.inverse());
     g2o_edge->setInformation(edge.informationMatrix);
     optimizer_->addEdge(g2o_edge);
-    //ROS_DEBUG_STREAM("Added Edge ("<< edge.id1 << "-" << edge.id2 << ") to Optimizer:\n" << edge.transform << "\nInformation Matrix:\n" << edge.informationMatrix);
+    //RCLCPP_DEBUG_STREAM(rclcpp::get_logger("rgbdslam"), "Added Edge ("<< edge.id1 << "-" << edge.id2 << ") to Optimizer:\n" << edge.transform << "\nInformation Matrix:\n" << edge.informationMatrix);
     cam_cam_edges_.insert(g2o_edge);
     current_match_edges_.insert(g2o_edge); //Used if all previous vertices are fixed ("pose_relative_to" == "all")
 //    new_edges_.append(qMakePair(edge.id1, edge.id2));
@@ -899,7 +912,7 @@ bool GraphManager::addEdgeToG2O(const LoadedEdge3D& edge,
 
 double GraphManager::optimizeGraph(double break_criterion, bool nonthreaded){
   if(ParameterServer::instance()->get<bool>("concurrent_optimization") && !nonthreaded) {
-    ROS_DEBUG("Optimization done in Thread");
+    RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Optimization done in Thread");
     QtConcurrent::run(this, &GraphManager::optimizeGraphImpl, break_criterion); 
     return -1.0;
   }
@@ -928,7 +941,7 @@ void fixationOfVertices(std::string strategy,
         //ss << mynode->id_ << (is_outside_largest_loop ? "o, " : "i, ");
         optimizer->vertex(mynode->vertex_id_)->setFixed(is_outside_largest_loop);
       }
-      //ROS_INFO("%s", ss.str().c_str());
+      //RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "%s", ss.str().c_str());
     }
     else if (strategy == "first") {
       optimizer->setFixed(camera_vertices, false);
@@ -940,19 +953,19 @@ double GraphManager::optimizeGraphImpl(double break_criterion)
   ScopedTimer s(__FUNCTION__, false, true); // not only for logging
   ParameterServer* ps = ParameterServer::instance();
   double stop_cond = break_criterion > 0.0 ? break_criterion : ps->get<double>("optimizer_iterations");
-  ROS_WARN_NAMED("eval", "Loop Closures: %u, Sequential Edges: %u", loop_closures_edges, sequential_edges);
-  ROS_WARN("Starting Optimization");
+  RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Loop Closures: %u, Sequential Edges: %u", loop_closures_edges, sequential_edges);
+  RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Starting Optimization");
   double chi2 = std::numeric_limits<double>::max();
   if(!optimization_mutex_.tryLock(2/*milliseconds*/))
   {
-    ROS_INFO("Attempted Graph Optimization, but it is already running. Skipping.");
+    RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Attempted Graph Optimization, but it is already running. Skipping.");
     return -1.0;
   }
   else //Got the lock
   {
     optimizer_mutex_.lock();
     if(optimizer_->vertices().size() == 0){
-      ROS_ERROR("Attempted Graph Optimization on an empty graph!");
+      RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "Attempted Graph Optimization on an empty graph!");
       return -1.0;
     }
 
@@ -991,14 +1004,14 @@ double GraphManager::optimizeGraphImpl(double break_criterion)
       optimizer_->initializeOptimization(cam_cam_edges_);
     }
 
-    ROS_WARN_NAMED("eval", "Optimization with %zu cams, %zu nodes and %zu edges in the graph", graph_.size(), optimizer_->vertices().size(), optimizer_->edges().size());
+    RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Optimization with %zu cams, %zu nodes and %zu edges in the graph", graph_.size(), optimizer_->vertices().size(), optimizer_->edges().size());
     Q_EMIT iamBusy(1, "Optimizing Graph", 0); 
     int currentIt = 0;
     //Optimize certain number of iterations
     if(stop_cond >= 1.0){ 
       do {
         currentIt += optimizer_->optimize(ceil(stop_cond / 10));//optimize in maximally 10 steps
-      } while(ros::ok() && currentIt < stop_cond && currentIt > 0); //the latter avoids infinite looping if there's nothing to optimize
+      } while(rclcpp::ok() && currentIt < stop_cond && currentIt > 0); //the latter avoids infinite looping if there's nothing to optimize
       optimizer_->computeActiveErrors();
       chi2 = optimizer_->chi2();
     } 
@@ -1013,7 +1026,7 @@ double GraphManager::optimizeGraphImpl(double break_criterion)
       } while(chi2/prev_chi2 < (1.0 - stop_cond));//e.g.  999/1000 < (1.0 - 0.01) => 0.999 < 0.99
     }
 
-    ROS_WARN_STREAM_NAMED("eval", "G2O Statistics: " << std::setprecision(15) << camera_vertices.size() 
+    RCLCPP_WARN_STREAM(rclcpp::get_logger("rgbdslam"),  "G2O Statistics: " << std::setprecision(15) << camera_vertices.size() 
                           << " cameras, " << optimizer_->edges().size() << " edges. " << chi2
                           << " ; chi2 "<< ", Iterations: " << currentIt);
     optimizer_mutex_.unlock();
@@ -1022,10 +1035,10 @@ double GraphManager::optimizeGraphImpl(double break_criterion)
 
   Q_EMIT progress(1, "Optimizing Graph", 1); 
 
-  //ROS_INFO("Finished G2O optimization after %d iterations", i);
+  //RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Finished G2O optimization after %d iterations", i);
   //optimizer_->save((bagfile_name + "_g2o-optimizer-save-file-after").c_str());
 
-  ROS_INFO("A: last cam: %i", last_added_cam_vertex_id());
+  RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "A: last cam: %i", last_added_cam_vertex_id());
 
   QMutexLocker locker(&optimizer_mutex_);
   if (ps->get<std::string>("pose_relative_to") == "inaffected") {
@@ -1035,8 +1048,9 @@ double GraphManager::optimizeGraphImpl(double break_criterion)
     optimizer_->setFixed(camera_vertices, false);
   }
   g2o::VertexSE3* v = dynamic_cast<g2o::VertexSE3*>(optimizer_->vertex(last_added_cam_vertex_id()));
-  //ROS_INFO("Sending Transform for Vertex ID: %d", new_node
-  computed_motion_ =  eigenTransf2TF(v->estimate());
+  //RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Sending Transform for Vertex ID: %d", new_node
+  tf2::Transform tf_motion = eigenTransf2TF(v->estimate());
+  computed_motion_ = tf2::toMsg(tf_motion);
   Node* newest_node = graph_[graph_.size()-1];
   latest_transform_cache_ = stampedTransformInWorldFrame(newest_node, computed_motion_);
   //printTransform("Computed final transform", latest_transform_cache_);
@@ -1049,11 +1063,11 @@ double GraphManager::optimizeGraphImpl(double break_criterion)
   }
 
   current_match_edges_.clear();
-  //ROS_WARN("GM: 1198: no graph edges in visualzation"  );
+  //RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "GM: 1198: no graph edges in visualzation"  );
   Q_EMIT setGraphEdges(getGraphEdges());
   Q_EMIT updateTransforms(getAllPosesAsMatrixList());
 
-  ROS_WARN_STREAM_NAMED("eval", "Optimizer Runtime; "<< s.elapsed() <<" s");
+  RCLCPP_WARN_STREAM(rclcpp::get_logger("rgbdslam"),  "Optimizer Runtime; "<< s.elapsed() <<" s");
 #ifdef DO_LOOP_CLOSING
   loopClosingTest();
 
@@ -1148,7 +1162,7 @@ unsigned int GraphManager::pruneEdgesWithErrorAbove(float thresh){
         int n_id1 = vertex_id_to_node_id[v1->id()]; 
         int n_id2 = vertex_id_to_node_id[v2->id()];
 
-        ROS_DEBUG("Mahalanobis Distance for edge from node %d to %d is %f", n_id1, n_id2, myedge->chi2());
+        RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Mahalanobis Distance for edge from node %d to %d is %f", n_id1, n_id2, myedge->chi2());
         if(myedge->chi2() > thresh){
           counter++;
 
@@ -1162,11 +1176,11 @@ unsigned int GraphManager::pruneEdgesWithErrorAbove(float thresh){
             { 
               //If not disconnecting a vertex, remove it completely
               if(v1->edges().size() > 1 && v2->edges().size() > 1){
-                ROS_INFO("Removing edge from node %d to %d, because error is %f", n_id1, n_id2, ev.squaredNorm());
+                RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Removing edge from node %d to %d, because error is %f", n_id1, n_id2, ev.squaredNorm());
                 edges_to_remove.insert(myedge);
               }
               else {
-                ROS_WARN("Setting edge from node %d to %d to Identity and Information to diag(1e-100), because error is %f", n_id1, n_id2, ev.squaredNorm());
+                RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Setting edge from node %d to %d to Identity and Information to diag(1e-100), because error is %f", n_id1, n_id2, ev.squaredNorm());
                 //Set highly uncertain, so non-erroneous edges prevail
                 Eigen::Matrix<double,6,6> new_info = Eigen::Matrix<double,6,6>::Identity()* 1e-100;
                 new_info(3,3) = 1e-100;
@@ -1176,7 +1190,7 @@ unsigned int GraphManager::pruneEdgesWithErrorAbove(float thresh){
               }
             } else {
               //consecutive: zero motion assumption
-              ROS_WARN("Setting edge from node %d to %d and Information to Identity because error is %f", n_id1, n_id2, ev.squaredNorm());
+              RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Setting edge from node %d to %d and Information to Identity because error is %f", n_id1, n_id2, ev.squaredNorm());
               Eigen::Matrix<double,6,6> new_info = Eigen::Matrix<double,6,6>::Identity();
               myedge->setInformation(new_info);
             }
@@ -1185,7 +1199,7 @@ unsigned int GraphManager::pruneEdgesWithErrorAbove(float thresh){
           else{
             //Remove erroneous loop closures competely
             optimizer_->removeEdge(myedge); 
-            ROS_INFO("Removing edge from node %d to %d because error is %f", n_id1, n_id2, ev.squaredNorm());
+            RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Removing edge from node %d to %d because error is %f", n_id1, n_id2, ev.squaredNorm());
             continue; //do not take into remaining edge set
           }
           */
@@ -1196,10 +1210,10 @@ unsigned int GraphManager::pruneEdgesWithErrorAbove(float thresh){
           int n_id1 = vertex_id_to_node_id[v1->id()]; 
           int n_id2 = vertex_id_to_node_id[v2->id()];
           if(abs(n_id1 - n_id2) == 1){ //predecessor-successor
-            ros::Duration delta_time = graph_[n_id2]->header_.stamp - graph_[n_id1]->header_.stamp;
-            if(!isSmallTrafo(myedge->measurement(), delta_time.toSec()))
+            rclcpp::Duration delta_time = graph_[n_id2]->header_.stamp - graph_[n_id1]->header_.stamp;
+            if(!isSmallTrafo(myedge->measurement(), delta_time.seconds()))
             { 
-              ROS_INFO("Setting edge from node %d to %d to Identity because translation is too large", n_id1, n_id2);
+              RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Setting edge from node %d to %d to Identity because translation is too large", n_id1, n_id2);
               //Constant position estimate
               Eigen::Quaterniond eigen_quat(1,0,0,0);
               Eigen::Vector3d translation(0,0,0);
@@ -1266,15 +1280,15 @@ QList<QPair<int, int> >* GraphManager::getGraphEdges()
           v1 = dynamic_cast<g2o::VertexSE3*>(myvertices.at(1));
           v2 = dynamic_cast<g2o::VertexSE3*>(myvertices.at(0));
         } else {
-          ROS_WARN("Unexpected edge type in getGraphEdges()");
+          RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Unexpected edge type in getGraphEdges()");
           continue;
         }
 
         if(vertex_id_to_node_id.find(v1->id()) == vertex_id_to_node_id.end()){
-            ROS_WARN("Vertex ID %d does not match any Node ", v1->id());
+            RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Vertex ID %d does not match any Node ", v1->id());
         }
         if(vertex_id_to_node_id.find(v2->id()) == vertex_id_to_node_id.end()){
-            ROS_WARN("Vertex ID %d does not match any Node ", v2->id());
+            RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Vertex ID %d does not match any Node ", v2->id());
         }
         std::map<int, int>::iterator node_id1_it = vertex_id_to_node_id.find(v1->id());
         if (node_id1_it == vertex_id_to_node_id.end()) continue;
@@ -1288,7 +1302,7 @@ QList<QPair<int, int> >* GraphManager::getGraphEdges()
 QList<QMatrix4x4>* GraphManager::getAllPosesAsMatrixList() const{
     ScopedTimer s(__FUNCTION__);
     //QList<QMatrix4x4> current_poses;
-    ROS_DEBUG("Retrieving all transformations from optimizer");
+    RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "Retrieving all transformations from optimizer");
     QList<QMatrix4x4>* current_poses = new QList<QMatrix4x4>();
     //current_poses.clear();
 #if defined(QT_VERSION) && QT_VERSION >= 0x040700
@@ -1301,7 +1315,7 @@ QList<QMatrix4x4>* GraphManager::getAllPosesAsMatrixList() const{
       if(v){ 
         current_poses->push_back(eigenTF2QMatrix(v->estimate())); 
       } else {
-        ROS_ERROR("Nullpointer in graph at position %i!", it->first);
+        RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "Nullpointer in graph at position %i!", it->first);
       }
     }
     return current_poses;// new QList<QMatrix4x4>(current_poses); //pointer to a copy
@@ -1312,7 +1326,7 @@ void GraphManager::reducePointCloud(pointcloud_type const * pc) {
   BOOST_REVERSE_FOREACH(GraphNodeType entry, graph_){
     if(entry.second->pc_col.get() == pc){
       entry.second->reducePointCloud(vfs);
-      ROS_INFO("Reduced PointCloud after rendering to openGL list.");
+      RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Reduced PointCloud after rendering to openGL list.");
       return;
     }
   }
@@ -1327,7 +1341,7 @@ void GraphManager::printEdgeErrors(QString filename){
  for(int i =0;edge_iter != cam_cam_edges_.end(); edge_iter++, i++) {
       g2o::EdgeSE3* myedge = dynamic_cast<g2o::EdgeSE3*>(*edge_iter);
       g2o::EdgeSE3::ErrorVector ev = myedge->error();
-      ROS_INFO_STREAM("Error Norm for edge " << i << ": " << ev.squaredNorm());
+      RCLCPP_INFO_STREAM(rclcpp::get_logger("rgbdslam"), "Error Norm for edge " << i << ": " << ev.squaredNorm());
       filestr << "Error for edge " << i << ": " << ev.squaredNorm() << std::endl;
   }
   filestr.close();
@@ -1340,7 +1354,7 @@ double GraphManager::geodesicDiscount(g2o::HyperDijkstra& hypdij, const Matching
     g2o::VertexSE3* older_vertex = dynamic_cast<g2o::VertexSE3*>(optimizer_->vertex( nodeId2VertexId(mr.edge.id1) ));
     double discount_factor = am.at(older_vertex).distance();
     discount_factor = discount_factor > 0.0? 1.0/discount_factor : 1.0;//avoid inf
-    ROS_INFO("Discount weight for connection to Node %i = %f", mr.edge.id1, discount_factor);
+    RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Discount weight for connection to Node %i = %f", mr.edge.id1, discount_factor);
     return discount_factor;
 }
 
@@ -1361,7 +1375,7 @@ void GraphManager::sanityCheck(float thresh){
 
 void GraphManager::filterNodesByPosition(float x, float y, float z)
 {
-  ROS_WARN("filtering Nodes");
+  RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "filtering Nodes");
     Eigen::Vector3f center(x,y,z);
     float radius = 0.5;
     for (graph_it it = graph_.begin(); it !=graph_.end(); ++it){
@@ -1372,10 +1386,10 @@ void GraphManager::filterNodesByPosition(float x, float y, float z)
 void GraphManager::occupancyFilterClouds(){
   Q_EMIT iamBusy(0, "Filtering Clouds by Occupancy", graph_.size());
   BOOST_FOREACH(GraphNodeType entry, graph_){ 
-    ROS_INFO("Filtering points of Node %d", entry.first);
+    RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Filtering points of Node %d", entry.first);
     co_server_.occupancyFilter(entry.second->pc_col, entry.second->pc_col, ParameterServer::instance()->get<double>("occupancy_filter_threshold"));
     Q_EMIT progress(0, "Filtering  Clouds by Occupancy", entry.first);
   }
     Q_EMIT progress(0,  "Filtering  Clouds by Occupancy", 1e6);
-  ROS_INFO("Done Filtering, display will not be updated!");
+  RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Done Filtering, display will not be updated!");
 }

@@ -21,10 +21,10 @@
 //#include "glviewer.h"
 #include "parameter_server.h"
 #include <QObject>
-#include "rgbdslam/rgbdslam_ros_ui.h"
-#include "rgbdslam/rgbdslam_ros_ui_b.h"
-#include "rgbdslam/rgbdslam_ros_ui_f.h"
-#include "rgbdslam/rgbdslam_ros_ui_s.h"
+#include "rgbdslam/srv/rgbdslam_ros_ui.hpp"
+#include "rgbdslam/srv/rgbdslam_ros_ui_b.hpp"
+#include "rgbdslam/srv/rgbdslam_ros_ui_f.hpp"
+#include "rgbdslam/srv/rgbdslam_ros_ui_s.hpp"
 
 class QAction;
 
@@ -33,17 +33,18 @@ class QAction;
 class RosUi: public QObject{
     Q_OBJECT
 
-public:
-    RosUi(const char* service_namespace);
-
     ///a service-client for all methods not needing an argument: {reset, quick_save, save_all, save_individual, send_all, delete_frame}
-    bool services(rgbdslam::rgbdslam_ros_ui::Request  &req, rgbdslam::rgbdslam_ros_ui::Response &res);
+    void services(const std::shared_ptr<rgbdslam::srv::RgbdslamRosUi::Request> req,
+                  std::shared_ptr<rgbdslam::srv::RgbdslamRosUi::Response> res);
     ///a service-client for all methods with bool as argument: {pause, record}
-    bool services_b(rgbdslam::rgbdslam_ros_ui_b::Request  &req, rgbdslam::rgbdslam_ros_ui_b::Response &res);
+    void services_b(const std::shared_ptr<rgbdslam::srv::RgbdslamRosUiB::Request> req,
+                    std::shared_ptr<rgbdslam::srv::RgbdslamRosUiB::Response> res);
     ///a service-client for floats, e.g., for changing the maximal depth of a point: {set_max}
-    bool services_f(rgbdslam::rgbdslam_ros_ui_f::Request  &req, rgbdslam::rgbdslam_ros_ui_f::Response &res);
+    void services_f(const std::shared_ptr<rgbdslam::srv::RgbdslamRosUiF::Request> req,
+                    std::shared_ptr<rgbdslam::srv::RgbdslamRosUiF::Response> res);
     ///a service-client for commands with string arguments, e.g. a filename
-    bool services_s(rgbdslam::rgbdslam_ros_ui_s::Request  &req, rgbdslam::rgbdslam_ros_ui_s::Response &res);
+    void services_s(const std::shared_ptr<rgbdslam::srv::RgbdslamRosUiS::Request> req,
+                    std::shared_ptr<rgbdslam::srv::RgbdslamRosUiS::Response> res);
 Q_SIGNALS:
     ///User selected to reset the graph
     void reset(); 
@@ -75,6 +76,9 @@ Q_SIGNALS:
 public Q_SLOTS:
     void sendFinished();
 
+public:
+    RosUi(const char* service_namespace, rclcpp::Node::SharedPtr node);
+
 private:
     void pause(bool);
     void toggleCloudStorage(bool);
@@ -82,10 +86,11 @@ private:
     bool pause_on;
     QString filename;
     bool record_on;
-    ros::ServiceServer server;
-    ros::ServiceServer server_b;
-    ros::ServiceServer server_f;
-    ros::ServiceServer server_s;
+    rclcpp::Node::SharedPtr node_;
+    rclcpp::Service<rgbdslam::srv::RgbdslamRosUi>::SharedPtr server;
+    rclcpp::Service<rgbdslam::srv::RgbdslamRosUiB>::SharedPtr server_b;
+    rclcpp::Service<rgbdslam::srv::RgbdslamRosUiF>::SharedPtr server_f;
+    rclcpp::Service<rgbdslam::srv::RgbdslamRosUiS>::SharedPtr server_s;
 };
 
 #endif

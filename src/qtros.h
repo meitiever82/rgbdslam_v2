@@ -16,15 +16,15 @@
 
 
 //!Sets up a thread for ROS event processing
-/** 
+/**
  * QtThread based class encapsulating the ros basics,
  * i.e., init, node handle creation, spining and quitting.
- * To quit via qt, connect the quitNow slot to, e.g., 
+ * To quit via qt, connect the quitNow slot to, e.g.,
  * the aboutToQuit-Signal of qapplication.
  */
 #ifndef QT_ROS_H
 #define QT_ROS_H
-#include "ros/ros.h"
+#include <rclcpp/rclcpp.hpp>
 #include <QThread>
 #include <QObject>
 
@@ -33,20 +33,20 @@ class QtROS : public QThread {
 
   public:
     ///Note: The constructor will block until connected with roscore
-    ///Instead of ros::spin(), start this thread with the start() method
+    ///Instead of rclcpp::spin(), start this thread with the start() method
     ///to run the event loop of ros
     QtROS(int argc, char *argv[], const char* node_name);
-    ros::NodeHandle getNodeHandle(){ return *n; }
-    //! This method contains the ROS event loop. Feel free to modify 
+    rclcpp::Node::SharedPtr getNodeHandle(){ return node_; }
+    //! This method contains the ROS event loop. Feel free to modify
     void run();
   public Q_SLOTS:
     //!Connect to aboutToQuit signals, to stop the thread
     void quitNow();
   Q_SIGNALS:
-    //!Triggered if ros::ok() != true
+    //!Triggered if rclcpp::ok() != true
     void rosQuits();
   private:
     bool quitfromgui;
-    ros::NodeHandle* n;
+    rclcpp::Node::SharedPtr node_;
 };
 #endif

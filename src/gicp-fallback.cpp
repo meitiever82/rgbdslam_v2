@@ -81,7 +81,7 @@ void saveCloud(const char* filename, const pointcloud_type& pc, const int max_cn
     }
     
 
-   // ROS_INFO("gicp.cpp:  saved %i pts (of %i) to %s", cnt,(int) pc.points.size(), filename);
+   // RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "gicp.cpp:  saved %i pts (of %i) to %s", cnt,(int) pc.points.size(), filename);
    // printf("gicp.cpp:  saved %i pts (of %i) to %s \n", cnt,(int) pc.points.size(), filename);
 
     of.close();
@@ -95,7 +95,7 @@ void downSample(const pointcloud_type& src, pointcloud_type& to){
     pcl::PCLBase<point_type>::PointCloudConstPtr const_cloud_ptr = boost::make_shared<pointcloud_type> (src);
     down_sampler.setInputCloud (const_cloud_ptr);
     down_sampler.filter(to);
-    ROS_INFO("gicp.cpp: Downsampling from %i to %i", (int) src.points.size(), (int) to.points.size());
+    RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "gicp.cpp: Downsampling from %i to %i", (int) src.points.size(), (int) to.points.size());
 }
 
 
@@ -138,7 +138,7 @@ bool gicpfallback(const pointcloud_type& from, const pointcloud_type& to, Eigen:
     while ( fgets( line, sizeof line, fp))
     {
         lines.push_back(line);
-        // ROS_INFO("gicp.cpp: %s", line);
+        // RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "gicp.cpp: %s", line);
     }
     int retval = pclose(fp);
    // cout << "time for binary: " << ((std::clock()-starttime_gicp2*1.0) / (double)CLOCKS_PER_SEC) << endl;
@@ -176,11 +176,11 @@ bool gicpfallback(const pointcloud_type& from, const pointcloud_type& to, Eigen:
     
     return iter_cnt < 200; // check test_gicp for maximal allowed number of iterations
     
-    // ROS_INFO_STREAM("Parsed: Converged in " << iter_cnt << "iterations");
+    // RCLCPP_INFO_STREAM(rclcpp::get_logger("rgbdslam"), "Parsed: Converged in " << iter_cnt << "iterations");
     
     
-    // ROS_DEBUG_STREAM("Matrix read from ICP process: " << transform);
-    // ROS_INFO_STREAM("Paper: time for icp1 (internal): " << ((std::clock()-starttime_gicp*1.0) / (double)CLOCKS_PER_SEC));
+    // RCLCPP_DEBUG_STREAM(rclcpp::get_logger("rgbdslam"), "Matrix read from ICP process: " << transform);
+    // RCLCPP_INFO_STREAM(rclcpp::get_logger("rgbdslam"), "Paper: time for icp1 (internal): " << ((std::clock()-starttime_gicp*1.0) / (double)CLOCKS_PER_SEC));
 }
 
 #endif

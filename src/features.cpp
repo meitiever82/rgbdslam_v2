@@ -13,19 +13,16 @@
  * You should have received a copy of the GNU General Public License
  * along with RGBDSLAM.  If not, see <http://www.gnu.org/licenses/>.
  */
-#include <cv.h>
-#if CV_MAJOR_VERSION > 2 || CV_MINOR_VERSION >= 4
-#include "opencv2/core/core.hpp"
-#include "opencv2/features2d/features2d.hpp"
-#include "opencv2/highgui/highgui.hpp"
+#include <opencv2/core.hpp>
+#include <opencv2/features2d.hpp>
+#include <opencv2/highgui.hpp>
 #ifdef CV_NONFREE
-#include "opencv2/nonfree/nonfree.hpp"
-#endif
+#include <opencv2/xfeatures2d.hpp>
 #endif
 
 #include "feature_adjuster.h"
 #include "parameter_server.h"
-#include "ros/ros.h"
+#include <rclcpp/rclcpp.hpp>
 //For tolower and transform
 #include <string>
 #include <algorithm>
@@ -35,7 +32,7 @@ using namespace cv;
 StatefulFeatureDetector* adjusterWrapper(cv::Ptr<DetectorAdjuster> detadj, int min, int max)
 {
   int iterations = ParameterServer::instance()->get<int>("adjuster_max_iterations");
-  ROS_INFO("Using adjusted keypoint detector with %d maximum iterations, keeping the number of keypoints between %d and %d", iterations, min, max);
+  RCLCPP_INFO(rclcpp::get_logger("features"), "Using adjusted keypoint detector with %d maximum iterations, keeping the number of keypoints between %d and %d", iterations, min, max);
   return new  VideoDynamicAdaptedFeatureDetector(detadj, min, max, iterations);
 }
 
@@ -52,7 +49,7 @@ StatefulFeatureDetector* adjustedGridWrapper(cv::Ptr<DetectorAdjuster> detadj)
   int gridcells = gridRes*gridRes;
   int gridmin = round(min/static_cast<float>(gridcells));
   int gridmax =  round(max/static_cast<float>(gridcells));
-  ROS_INFO("Using gridded keypoint detector with %dx%d cells, keeping %d keypoints in total.", gridRes, gridRes, max);
+  RCLCPP_INFO(rclcpp::get_logger("rgbdslam"), "Using gridded keypoint detector with %dx%d cells, keeping %d keypoints in total.", gridRes, gridRes, max);
   
   StatefulFeatureDetector* detector = adjusterWrapper(detadj, gridmin, gridmax);
 
@@ -64,7 +61,7 @@ Feature2D* createDetector(const std::string& detectorName){
   //For anything but SIFTGPU
   DetectorAdjuster* detAdj = NULL;
 
-  ROS_INFO_STREAM("Using " << detectorName << " keypoint detector.");
+  RCLCPP_INFO_STREAM(rclcpp::get_logger("rgbdslam"), "Using " << detectorName << " keypoint detector.");
   if( detectorName == "SIFTGPU" ) {
     return NULL;// Will not be used
   } 
@@ -81,9 +78,9 @@ Feature2D* createDetector(const std::string& detectorName){
 #else
   else if(detectorName == "SURF" || detectorName == "SURF128" || detectorName == "SIFT") 
   {
-     ROS_ERROR("OpenCV non-free functionality (%s) not built in.", detectorName.c_str());
-     ROS_ERROR("To enable non-free functionality build with CV_NONFREE set.");
-     ROS_WARN("Using ORB feature detection instead.");
+     RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "OpenCV non-free functionality (%s) not built in.", detectorName.c_str());
+     RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "To enable non-free functionality build with CV_NONFREE set.");
+     RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Using ORB feature detection instead.");
      ParameterServer::instance()->set("feature_detector_type", std::string("ORB"));
      detAdj = new DetectorAdjuster("ORB", 20);
   }
@@ -92,7 +89,7 @@ Feature2D* createDetector(const std::string& detectorName){
      detAdj = new DetectorAdjuster("ORB", 20);
   } 
   else {
-    ROS_ERROR("Unsupported Keypoint Detector. Using ORB as fallback.");
+    RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "Unsupported Keypoint Detector. Using ORB as fallback.");
     return createDetector("ORB");
   }
   assert(detAdj != NULL && "No valid detector aduster");
@@ -140,9 +137,9 @@ cv::Ptr<DescriptorExtractor> createDescriptorExtractor(std::string descriptorTyp
             descriptorType == "SURF" || descriptorType == "BRIEF" ||
             descriptorType == "FREAK") 
     {
-        ROS_ERROR("OpenCV non-free functionality (%s) not built in.", descriptorType.c_str());
-        ROS_ERROR("To enable non-free functionality build with CV_NONFREE set.");
-        ROS_WARN("Using ORB feature detection instead.");
+        RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "OpenCV non-free functionality (%s) not built in.", descriptorType.c_str());
+        RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "To enable non-free functionality build with CV_NONFREE set.");
+        RCLCPP_WARN(rclcpp::get_logger("rgbdslam"), "Using ORB feature detection instead.");
         ParameterServer::instance()->set("feature_extractor_type", std::string("ORB"));
         return createDescriptorExtractor("ORB");
     }
@@ -151,11 +148,11 @@ cv::Ptr<DescriptorExtractor> createDescriptorExtractor(std::string descriptorTyp
         return cv::BRISK::create();/*brisk default: (int thresh=30, int octaves=3, float patternScale=1.0f)*/
     }
     else if(descriptorType == "SIFTGPU") {
-      ROS_DEBUG("%s is to be used as extractor, creating ORB descriptor extractor as fallback.", descriptorType.c_str());
+      RCLCPP_DEBUG(rclcpp::get_logger("rgbdslam"), "%s is to be used as extractor, creating ORB descriptor extractor as fallback.", descriptorType.c_str());
       return createDescriptorExtractor("ORB");
     }
     else {
-      ROS_ERROR("No valid descriptor-matcher-type given: %s. Using ORB", descriptorType.c_str());
+      RCLCPP_ERROR(rclcpp::get_logger("rgbdslam"), "No valid descriptor-matcher-type given: %s. Using ORB", descriptorType.c_str());
       return createDescriptorExtractor("ORB");
     }
 }
